@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +46,31 @@ func TestValidCode(t *testing.T) {
 		if validCode(code) {
 			t.Errorf("%q should be invalid", code)
 		}
+	}
+}
+
+func TestLoadConfigResolvesDatabaseBesideConfig(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	err := os.WriteFile(configPath, []byte(`
+[server]
+address = "127.0.0.1:3948"
+[database]
+path = "paste.db"
+[auth]
+password = "test-password"
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(configDir, "paste.db")
+	if cfg.DBPath != want {
+		t.Fatalf("database path = %q, want %q", cfg.DBPath, want)
 	}
 }
 

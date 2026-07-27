@@ -16,11 +16,11 @@ RUN addgroup -S -g 10001 paste \
     && chown paste:paste /data
 
 COPY --from=build /paste /app/paste
-COPY config.docker.toml /app/config.toml
+COPY --chown=paste:paste data/config.toml /data/config.toml
 
 USER paste
 WORKDIR /data
 EXPOSE 3948
 
 ENTRYPOINT ["/app/paste"]
-CMD ["-config", "/app/config.toml"]
+CMD ["-config", "/data/config.toml"]

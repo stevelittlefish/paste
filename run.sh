@@ -2,4 +2,4 @@
 set -eu
 
 cd -- "$(dirname -- "$0")"
-exec go run . -config config.toml
+exec go run . -config data/config.toml

@@ -17,49 +17,57 @@ Then open <http://127.0.0.1:3948>. The password in the committed default
 configuration is `qwe123`.
 
 `run.sh` runs from the repository directory, so it works regardless of your
-current working directory. To use another config file without the script:
+current working directory. The config and development database live together
+under `data/`. To use another config file without the script:
 
 ```sh
 go run . -config /path/to/config.toml
 ```
 
-The SQLite database is created automatically at the configured path.
+The SQLite database is created automatically. Relative database paths are
+resolved from the directory containing the config file.
 
 ## Docker
 
-Build and run the server with a Docker-managed data volume:
+Build and run the server with the committed config and local `data/` directory:
 
 ```sh
 docker compose up --build -d
 ```
 
-The container listens at <http://127.0.0.1:3948>. Its SQLite database is kept
-in the `paste-data` volume.
+The container listens at <http://127.0.0.1:3948>. Compose mounts `./data` at
+`/data`, so it uses the same `data/config.toml` and `data/paste.db` as a local
+development run. To make Docker-created database files belong to your host
+user instead of root, supply your user and group IDs when starting Compose:
+
+```sh
+PUID="$(id -u)" PGID="$(id -g)" docker compose up --build -d
+```
 
 To keep both the configuration and database under `/srv/paste`, start with the
 provided Compose override example:
 
 ```sh
 sudo mkdir -p /srv/paste
-sudo cp config.docker.toml /srv/paste/config.toml
-sudo chown -R 10001:10001 /srv/paste
+sudo cp data/config.toml /srv/paste/config.toml
+sudo chown -R "$(id -u):$(id -g)" /srv/paste
 
-docker compose \
+PUID="$(id -u)" PGID="$(id -g)" docker compose \
   -f docker-compose.yml \
   -f docker-compose.override.example.yml \
   up --build -d
 ```
 
 Edit `/srv/paste/config.toml` and change the default password before starting
-the service. Keep `address = "0.0.0.0:3948"` so the port is reachable through
-Docker. The override mounts the whole directory rather than only `paste.db`
-because SQLite also creates `paste.db-wal` and `paste.db-shm` beside it.
+the service. The override mounts the whole directory rather than only
+`paste.db` because SQLite also creates `paste.db-wal` and `paste.db-shm`
+beside it.
 
 ## Configuration
 
 ```toml
 [server]
-address = "127.0.0.1:3948"
+address = "0.0.0.0:3948"
 
 [database]
 path = "paste.db"
@@ -69,7 +77,9 @@ password = "qwe123"
 ```
 
 Put the service behind HTTPS before exposing it to a network. Change the
-default password in any real deployment.
+default password in any real deployment. Use `127.0.0.1:3948` instead if the
+server should only accept connections from the local machine; Docker port
+publishing requires `0.0.0.0:3948`.
 
 ## Using paste
 

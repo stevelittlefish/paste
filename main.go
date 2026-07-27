@@ -58,7 +58,7 @@ type server struct {
 }
 
 func main() {
-	configPath := "config.toml"
+	configPath := "data/config.toml"
 	if len(os.Args) == 3 && os.Args[1] == "-config" {
 		configPath = os.Args[2]
 	} else if len(os.Args) != 1 {
@@ -342,6 +342,9 @@ func loadConfig(path string) (config, error) {
 	}
 	if cfg.Password == "" {
 		return config{}, errors.New("config: auth.password must not be empty")
+	}
+	if !filepath.IsAbs(cfg.DBPath) {
+		cfg.DBPath = filepath.Join(filepath.Dir(path), cfg.DBPath)
 	}
 	return cfg, nil
 }

@@ -2,14 +2,15 @@ services:
   paste:
     build:
       context: .
+    user: "${PUID:-0}:${PGID:-0}"
     restart: unless-stopped
     ports:
       - "3948:3948"
     volumes:
-      - paste-data:/data
+      - ./data:/data
+    command:
+      - -config
+      - /data/config.toml
     read_only: true
     security_opt:
       - no-new-privileges:true
-
-volumes:
-  paste-data:
