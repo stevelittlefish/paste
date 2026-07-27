@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>paste</title>
+  <link rel="stylesheet" href="/static/web/style.css">
+</head>
+<body data-authenticated="{{.Authenticated}}" data-initial-code="{{.InitialCode}}">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Paste home">paste</a>
+    <form id="code-form" class="code-form">
+      <label class="sr-only" for="code">Paste code</label>
+      <input id="code" name="code" type="text" pattern="[a-z0-9-]+" maxlength="100"
+             autocomplete="off" spellcheck="false" placeholder="paste-code">
+      <button type="submit">Open</button>
+    </form>
+    <button id="login-button" class="quiet" type="button">Log in</button>
+    <button id="logout-button" class="quiet" type="button" hidden>Log out</button>
+  </header>
+
+  <main>
+    <div class="tabs" role="tablist" aria-label="Paste view">
+      <button id="read-tab" class="tab active" role="tab" aria-selected="true">Read</button>
+      <button id="edit-tab" class="tab" role="tab" aria-selected="false">Edit</button>
+    </div>
+
+    <p id="status" class="status" role="status"></p>
+
+    <section id="read-panel" role="tabpanel" aria-labelledby="read-tab">
+      <article id="content" class="markdown"></article>
+      <div id="empty" class="empty">
+        <h1>Nothing pasted yet</h1>
+        <p>Log in, enter a code above, and start writing.</p>
+      </div>
+    </section>
+
+    <section id="edit-panel" role="tabpanel" aria-labelledby="edit-tab" hidden>
+      <form id="edit-form">
+        <textarea id="editor" aria-label="Paste content" spellcheck="true"
+                  placeholder="Write Markdown here…"></textarea>
+        <div class="edit-actions">
+          <label><input id="public" type="checkbox"> Public</label>
+          <button type="submit">Save</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="login-dialog">
+    <form id="login-form">
+      <h2>Log in</h2>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="cancel-login" class="quiet" type="button">Cancel</button>
+        <button type="submit">Log in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/web/app.js" defer></script>
+</body>
+</html>

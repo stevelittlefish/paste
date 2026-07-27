@@ -1,0 +1,95 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+)
+
+func testServer(t *testing.T) *server {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := initDB(db); err != nil {
+		t.Fatal(err)
+	}
+	return &server{
+		db:     db,
+		config: config{Password: "qwe123"},
+		markdown: goldmark.New(
+			goldmark.WithExtensions(extension.GFM, extension.Linkify),
+			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+		),
+	}
+}
+
+func TestValidCode(t *testing.T) {
+	for _, code := range []string{"abc", "abc-123", "0"} {
+		if !validCode(code) {
+			t.Errorf("%q should be valid", code)
+		}
+	}
+	for _, code := range []string{"", "ABC", "a_b", "a/b", "hello world"} {
+		if validCode(code) {
+			t.Errorf("%q should be invalid", code)
+		}
+	}
+}
+
+func TestPrivatePasteRequiresLogin(t *testing.T) {
+	s := testServer(t)
+	_, err := s.db.Exec(
+		`INSERT INTO pastes(code, content, public, updated_at) VALUES (?, ?, 0, ?)`,
+		"secret", "hidden", time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/pastes/secret", nil)
+	request.SetPathValue("code", "secret")
+	response := httptest.NewRecorder()
+	s.getPaste(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("got status %d, want 404", response.Code)
+	}
+}
+
+func TestLoginAndSave(t *testing.T) {
+	s := testServer(t)
+	loginRequest := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"qwe123"}`))
+	loginResponse := httptest.NewRecorder()
+	s.login(loginResponse, loginRequest)
+	if loginResponse.Code != http.StatusOK {
+		t.Fatalf("login status = %d", loginResponse.Code)
+	}
+	cookie := loginResponse.Result().Cookies()[0]
+
+	saveRequest := httptest.NewRequest(http.MethodPut, "/api/pastes/hello", strings.NewReader(`{"content":"hello","public":true}`))
+	saveRequest.SetPathValue("code", "hello")
+	saveRequest.AddCookie(cookie)
+	saveResponse := httptest.NewRecorder()
+	s.savePaste(saveResponse, saveRequest)
+	if saveResponse.Code != http.StatusOK {
+		t.Fatalf("save status = %d: %s", saveResponse.Code, saveResponse.Body.String())
+	}
+
+	var saved paste
+	if err := json.NewDecoder(saveResponse.Body).Decode(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Code != "hello" || !saved.Public || saved.Content != "hello" {
+		t.Fatalf("unexpected paste: %+v", saved)
+	}
+}

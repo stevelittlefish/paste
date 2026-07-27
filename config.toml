@@ -1,0 +1,8 @@
+[server]
+address = "127.0.0.1:3948"
+
+[database]
+path = "paste.db"
+
+[auth]
+password = "qwe123"

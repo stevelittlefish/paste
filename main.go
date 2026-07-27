@@ -1,0 +1,398 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	_ "modernc.org/sqlite"
+)
+
+//go:embed web/*
+var webFS embed.FS
+
+var codePattern = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+type config struct {
+	Address  string
+	DBPath   string
+	Password string
+}
+
+type paste struct {
+	Code      string    `json:"code"`
+	Content   string    `json:"content"`
+	HTML      string    `json:"html"`
+	Public    bool      `json:"public"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type server struct {
+	db       *sql.DB
+	config   config
+	index    *template.Template
+	markdown goldmark.Markdown
+}
+
+func main() {
+	configPath := "config.toml"
+	if len(os.Args) == 3 && os.Args[1] == "-config" {
+		configPath = os.Args[2]
+	} else if len(os.Args) != 1 {
+		log.Fatalf("usage: %s [-config path]", filepath.Base(os.Args[0]))
+	}
+
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", cfg.DBPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+	if err := initDB(db); err != nil {
+		log.Fatal(err)
+	}
+
+	index, err := template.ParseFS(webFS, "web/index.html")
+	if err != nil {
+		log.Fatal(err)
+	}
+	app := &server{
+		db:     db,
+		config: cfg,
+		index:  index,
+		markdown: goldmark.New(
+			goldmark.WithExtensions(extension.GFM, extension.Linkify),
+			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+		),
+	}
+
+	httpServer := &http.Server{
+		Addr:              cfg.Address,
+		Handler:           app.routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() {
+		log.Printf("paste listening on http://%s", cfg.Address)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(ctx)
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", s.indexPage)
+	mux.HandleFunc("GET /p/{code}", s.indexPage)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("GET /api/pastes/latest", s.latestPaste)
+	mux.HandleFunc("GET /api/pastes/{code}", s.getPaste)
+	mux.HandleFunc("PUT /api/pastes/{code}", s.savePaste)
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(webFS)))
+	return securityHeaders(mux)
+}
+
+func (s *server) indexPage(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	if code != "" && !validCode(code) {
+		http.NotFound(w, r)
+		return
+	}
+	data := struct {
+		Authenticated bool
+		InitialCode   string
+	}{s.authenticated(r), code}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.index.Execute(w, data); err != nil {
+		log.Printf("render index: %v", err)
+	}
+}
+
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(s.config.Password)) != 1 {
+		writeError(w, http.StatusUnauthorized, "incorrect password")
+		return
+	}
+	expires := time.Now().Add(7 * 24 * time.Hour)
+	http.SetCookie(w, &http.Cookie{
+		Name:     "paste_session",
+		Value:    s.sessionValue(expires),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Expires:  expires,
+		MaxAge:   7 * 24 * 60 * 60,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+}
+
+func (s *server) logout(w http.ResponseWriter, _ *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: "paste_session", Value: "", Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: -1,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+}
+
+func (s *server) latestPaste(w http.ResponseWriter, r *http.Request) {
+	query := `SELECT code, content, public, updated_at FROM pastes`
+	if !s.authenticated(r) {
+		query += ` WHERE public = 1`
+	}
+	query += ` ORDER BY updated_at DESC LIMIT 1`
+	s.queryPaste(w, query)
+}
+
+func (s *server) getPaste(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	if !validCode(code) {
+		writeError(w, http.StatusBadRequest, "invalid paste code")
+		return
+	}
+	query := `SELECT code, content, public, updated_at FROM pastes WHERE code = ?`
+	if !s.authenticated(r) {
+		query += ` AND public = 1`
+	}
+	s.queryPaste(w, query, code)
+}
+
+func (s *server) queryPaste(w http.ResponseWriter, query string, args ...any) {
+	var p paste
+	var public int
+	var updated string
+	err := s.db.QueryRow(query, args...).Scan(&p.Code, &p.Content, &public, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "paste not found")
+		return
+	}
+	if err != nil {
+		log.Printf("query paste: %v", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	p.Public = public == 1
+	p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	p.HTML = s.renderMarkdown(p.Content)
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *server) savePaste(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticated(r) {
+		writeError(w, http.StatusUnauthorized, "login required")
+		return
+	}
+	code := r.PathValue("code")
+	if !validCode(code) {
+		writeError(w, http.StatusBadRequest, "codes may contain only lowercase letters, numbers, and hyphens")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+		Public  bool   `json:"public"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(body.Content) > 2*1024*1024 {
+		writeError(w, http.StatusRequestEntityTooLarge, "paste is too large")
+		return
+	}
+	now := time.Now().UTC()
+	_, err := s.db.Exec(`
+		INSERT INTO pastes (code, content, public, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(code) DO UPDATE SET
+			content = excluded.content,
+			public = excluded.public,
+			updated_at = excluded.updated_at
+	`, code, body.Content, body.Public, now.Format(time.RFC3339Nano))
+	if err != nil {
+		log.Printf("save paste: %v", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	writeJSON(w, http.StatusOK, paste{
+		Code: code, Content: body.Content, HTML: s.renderMarkdown(body.Content),
+		Public: body.Public, UpdatedAt: now,
+	})
+}
+
+func (s *server) renderMarkdown(source string) string {
+	var out bytes.Buffer
+	if err := s.markdown.Convert([]byte(source), &out); err != nil {
+		return template.HTMLEscapeString(source)
+	}
+	html := out.String()
+	html = strings.ReplaceAll(html, `<a href=`, `<a target="_blank" rel="noopener noreferrer" href=`)
+	return html
+}
+
+func (s *server) authenticated(r *http.Request) bool {
+	cookie, err := r.Cookie("paste_session")
+	if err != nil {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(string(raw), ".")
+	if len(parts) != 2 {
+		return false
+	}
+	expires, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || time.Now().Unix() > expires {
+		return false
+	}
+	expected := s.sign(parts[0])
+	return hmac.Equal([]byte(parts[1]), []byte(expected))
+}
+
+func (s *server) sessionValue(expires time.Time) string {
+	timestamp := strconv.FormatInt(expires.Unix(), 10)
+	return base64.RawURLEncoding.EncodeToString([]byte(timestamp + "." + s.sign(timestamp)))
+}
+
+func (s *server) sign(value string) string {
+	mac := hmac.New(sha256.New, []byte(s.config.Password))
+	_, _ = mac.Write([]byte("paste-session:" + value))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func loadConfig(path string) (config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return config{}, fmt.Errorf("read config: %w", err)
+	}
+	cfg := config{Address: "127.0.0.1:3948", DBPath: "paste.db"}
+	section := ""
+	for lineNumber, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.TrimSpace(line[1 : len(line)-1])
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			return config{}, fmt.Errorf("config line %d: expected key = value", lineNumber+1)
+		}
+		key := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+		if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
+			return config{}, fmt.Errorf("config line %d: values must be quoted", lineNumber+1)
+		}
+		value, err = strconv.Unquote(value)
+		if err != nil {
+			return config{}, fmt.Errorf("config line %d: %w", lineNumber+1, err)
+		}
+		switch section + "." + key {
+		case "server.address":
+			cfg.Address = value
+		case "database.path":
+			cfg.DBPath = value
+		case "auth.password":
+			cfg.Password = value
+		default:
+			return config{}, fmt.Errorf("config line %d: unknown setting %s.%s", lineNumber+1, section, key)
+		}
+	}
+	if cfg.Password == "" {
+		return config{}, errors.New("config: auth.password must not be empty")
+	}
+	return cfg, nil
+}
+
+func initDB(db *sql.DB) error {
+	_, err := db.Exec(`
+		PRAGMA journal_mode = WAL;
+		PRAGMA busy_timeout = 5000;
+		CREATE TABLE IF NOT EXISTS pastes (
+			code TEXT PRIMARY KEY,
+			content TEXT NOT NULL,
+			public INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
+			updated_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS pastes_updated_at ON pastes(updated_at DESC);
+	`)
+	return err
+}
+
+func validCode(code string) bool {
+	return len(code) > 0 && len(code) <= 100 && codePattern.MatchString(code)
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024+1024)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return fmt.Errorf("invalid request: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("invalid request: expected one JSON object")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}

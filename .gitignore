@@ -1,0 +1,16 @@
+# Compiled application
+/paste
+
+# SQLite databases and sidecar files
+*.db
+*.db-shm
+*.db-wal
+
+# Test and profiling output
+coverage.out
+*.prof
+
+# Editor and operating-system files
+.DS_Store
+*.swp
+*~
