@@ -97,8 +97,14 @@ password = "qwe123"
 | Setting | Meaning |
 | --- | --- |
 | `server.address` | TCP address and port on which the HTTP server listens. |
+| `server.secure_cookies` | `auto` (default), `always` or `never`. Controls the `Secure` attribute on the session cookie. |
 | `database.path` | SQLite file path. Relative paths are resolved beside the config file. |
 | `auth.password` | Global password used by every authenticated user. |
+
+`auto` marks the session cookie `Secure` when the request arrived over TLS,
+either directly or according to `X-Forwarded-Proto`. If paste sits behind an
+HTTPS reverse proxy that does not set that header, use `always` so the
+week-long session cookie is never sent over plaintext HTTP.
 
 Docker requires the server to listen on `0.0.0.0:3948` so traffic forwarded
 into the container can reach it. The Compose port mapping publishes port 3948

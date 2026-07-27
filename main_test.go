@@ -160,6 +160,36 @@ func TestSaveAcceptsHeavilyEscapedContentAndRejectsOversized(t *testing.T) {
 	}
 }
 
+func TestSessionCookieSecureFlag(t *testing.T) {
+	newLogin := func(setting string, header string) *http.Cookie {
+		s := testServer(t)
+		s.config.SecureCookies = setting
+		request := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"qwe123"}`))
+		if header != "" {
+			request.Header.Set("X-Forwarded-Proto", header)
+		}
+		response := httptest.NewRecorder()
+		s.login(response, request)
+		return response.Result().Cookies()[0]
+	}
+
+	for _, test := range []struct {
+		setting, forwardedProto string
+		want                    bool
+	}{
+		{"auto", "", false},
+		{"auto", "https", true},
+		{"auto", "HTTPS", true},
+		{"always", "", true},
+		{"never", "https", false},
+	} {
+		if got := newLogin(test.setting, test.forwardedProto).Secure; got != test.want {
+			t.Errorf("secure_cookies=%q proto=%q: Secure = %v, want %v",
+				test.setting, test.forwardedProto, got, test.want)
+		}
+	}
+}
+
 func TestPrivatePasteRequiresLogin(t *testing.T) {
 	s := testServer(t)
 	_, err := s.db.Exec(

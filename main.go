@@ -38,9 +38,14 @@ var webFS embed.FS
 var codePattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 type config struct {
-	Address  string
-	DBPath   string
-	Password string
+	Address string
+	DBPath  string
+	// SecureCookies is "auto", "always" or "never". "auto" marks the session
+	// cookie Secure when the request arrived over TLS, directly or according
+	// to X-Forwarded-Proto; behind a proxy that does not set that header, set
+	// it to "always".
+	SecureCookies string
+	Password      string
 }
 
 type paste struct {
@@ -161,6 +166,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		Value:    s.sessionValue(expires),
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   s.secureCookie(r),
 		SameSite: http.SameSiteStrictMode,
 		Expires:  expires,
 		MaxAge:   7 * 24 * 60 * 60,
@@ -168,12 +174,27 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
 }
 
-func (s *server) logout(w http.ResponseWriter, _ *http.Request) {
+func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name: "paste_session", Value: "", Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: -1,
+		Secure: s.secureCookie(r), SameSite: http.SameSiteStrictMode, MaxAge: -1,
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+}
+
+// secureCookie reports whether the session cookie should carry the Secure
+// attribute, keeping a week-long credential off any plaintext request to the
+// same host. Trusting X-Forwarded-Proto here is safe because a forged header
+// can only make the cookie stricter, never weaker.
+func (s *server) secureCookie(r *http.Request) bool {
+	switch s.config.SecureCookies {
+	case "always":
+		return true
+	case "never":
+		return false
+	default:
+		return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	}
 }
 
 func (s *server) latestPaste(w http.ResponseWriter, r *http.Request) {
@@ -306,7 +327,7 @@ func loadConfig(path string) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("read config: %w", err)
 	}
-	cfg := config{Address: "127.0.0.1:3948", DBPath: "paste.db"}
+	cfg := config{Address: "127.0.0.1:3948", DBPath: "paste.db", SecureCookies: "auto"}
 	section := ""
 	for lineNumber, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(stripComment(raw))
@@ -333,6 +354,13 @@ func loadConfig(path string) (config, error) {
 		switch section + "." + key {
 		case "server.address":
 			cfg.Address = value
+		case "server.secure_cookies":
+			switch value {
+			case "auto", "always", "never":
+				cfg.SecureCookies = value
+			default:
+				return config{}, fmt.Errorf("config line %d: secure_cookies must be auto, always or never", lineNumber+1)
+			}
 		case "database.path":
 			cfg.DBPath = value
 		case "auth.password":

@@ -20,7 +20,7 @@ committing each one separately.
   content but enforced on the encoded JSON body, so a valid paste full of
   quotes or newlines is rejected with `400 request body too large`. Allow for
   worst-case JSON escaping and keep the semantic check in `savePaste`.
-- [ ] 4. `main.go` `login`: the session cookie has no `Secure` flag, so a
+- [x] 4. `main.go` `login`: the session cookie has no `Secure` flag, so a
   7-day credential can leak over a plaintext request.
 - [ ] 5. `main.go` `login`: no rate limiting or backoff, so the single global
   password can be brute forced at full speed.
