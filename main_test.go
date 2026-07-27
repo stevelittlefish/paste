@@ -74,6 +74,31 @@ password = "test-password"
 	}
 }
 
+func TestLoadConfigKeepsHashInQuotedValues(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	err := os.WriteFile(configPath, []byte(`
+# a leading comment
+[server]
+address = "127.0.0.1:3948" # trailing comment
+[auth]
+password = "a#b\"c"
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Password != `a#b"c` {
+		t.Errorf("password = %q, want %q", cfg.Password, `a#b"c`)
+	}
+	if cfg.Address != "127.0.0.1:3948" {
+		t.Errorf("address = %q", cfg.Address)
+	}
+}
+
 func TestPrivatePasteRequiresLogin(t *testing.T) {
 	s := testServer(t)
 	_, err := s.db.Exec(

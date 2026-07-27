@@ -5,7 +5,7 @@ committing each one separately.
 
 ## High
 
-- [ ] 1. `main.go` `loadConfig`: comment stripping is not quote-aware.
+- [x] 1. `main.go` `loadConfig`: comment stripping is not quote-aware.
   `strings.SplitN(raw, "#", 2)[0]` runs before quote parsing, so
   `password = "a#b"` is truncated and startup fails with the misleading
   `values must be quoted`. Strip comments only outside quoted strings.

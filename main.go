@@ -308,7 +308,7 @@ func loadConfig(path string) (config, error) {
 	cfg := config{Address: "127.0.0.1:3948", DBPath: "paste.db"}
 	section := ""
 	for lineNumber, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
+		line := strings.TrimSpace(stripComment(raw))
 		if line == "" {
 			continue
 		}
@@ -347,6 +347,27 @@ func loadConfig(path string) (config, error) {
 		cfg.DBPath = filepath.Join(filepath.Dir(path), cfg.DBPath)
 	}
 	return cfg, nil
+}
+
+// stripComment removes a trailing `#` comment from a config line, ignoring any
+// `#` that appears inside a double-quoted value.
+func stripComment(line string) string {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			if quoted {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case '#':
+			if !quoted {
+				return line[:i]
+			}
+		}
+	}
+	return line
 }
 
 func initDB(db *sql.DB) error {
