@@ -1,0 +1,13 @@
+.git
+.github
+AGENTS.md
+LICENCE
+README.md
+Dockerfile
+docker-compose*.yml
+paste
+*.db
+*.db-shm
+*.db-wal
+coverage.out
+*.prof

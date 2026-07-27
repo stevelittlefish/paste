@@ -1,0 +1,26 @@
+FROM golang:1.24-alpine AS build
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY main.go ./
+COPY web ./web
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /paste .
+
+FROM alpine:3.22
+
+RUN addgroup -S -g 10001 paste \
+    && adduser -S -D -H -u 10001 -G paste paste \
+    && mkdir -p /data \
+    && chown paste:paste /data
+
+COPY --from=build /paste /app/paste
+COPY config.docker.toml /app/config.toml
+
+USER paste
+WORKDIR /data
+EXPOSE 3948
+
+ENTRYPOINT ["/app/paste"]
+CMD ["-config", "/app/config.toml"]

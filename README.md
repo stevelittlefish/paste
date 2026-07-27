@@ -25,6 +25,36 @@ go run . -config /path/to/config.toml
 
 The SQLite database is created automatically at the configured path.
 
+## Docker
+
+Build and run the server with a Docker-managed data volume:
+
+```sh
+docker compose up --build -d
+```
+
+The container listens at <http://127.0.0.1:3948>. Its SQLite database is kept
+in the `paste-data` volume.
+
+To keep both the configuration and database under `/srv/paste`, start with the
+provided Compose override example:
+
+```sh
+sudo mkdir -p /srv/paste
+sudo cp config.docker.toml /srv/paste/config.toml
+sudo chown -R 10001:10001 /srv/paste
+
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.override.example.yml \
+  up --build -d
+```
+
+Edit `/srv/paste/config.toml` and change the default password before starting
+the service. Keep `address = "0.0.0.0:3948"` so the port is reachable through
+Docker. The override mounts the whole directory rather than only `paste.db`
+because SQLite also creates `paste.db-wal` and `paste.db-shm` beside it.
+
 ## Configuration
 
 ```toml

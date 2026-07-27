@@ -1,0 +1,7 @@
+services:
+  paste:
+    volumes:
+      - /srv/paste:/data
+    command:
+      - -config
+      - /data/config.toml
