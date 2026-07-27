@@ -172,6 +172,10 @@ docker compose config
 docker build -t paste .
 ```
 
+The image contains no configuration, so `docker run paste` on its own exits
+with a "read config" error. Mount a directory holding `config.toml` at `/data`,
+which is what `docker compose up` does.
+
 ## Licence
 
 This project is released under the [WTFPL, Version 2](LICENCE).

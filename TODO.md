@@ -24,7 +24,7 @@ committing each one separately.
   7-day credential can leak over a plaintext request.
 - [x] 5. `main.go` `login`: no rate limiting or backoff, so the single global
   password can be brute forced at full speed.
-- [ ] 6. `Dockerfile`: the image bakes in the committed default config, so a
+- [x] 6. `Dockerfile`: the image bakes in the committed default config, so a
   plain `docker run` starts a network-reachable server with a password
   published in this repository.
 - [ ] 7. `main.go` `loadConfig`: only an empty password is rejected. Warn

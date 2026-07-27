@@ -16,7 +16,11 @@ RUN addgroup -S -g 10001 paste \
     && chown paste:paste /data
 
 COPY --from=build /paste /app/paste
-COPY --chown=paste:paste data/config.toml /data/config.toml
+
+# No config is baked in on purpose: shipping data/config.toml would publish
+# this repository's default password inside the image and start a
+# network-reachable server for anyone running the image without a mount.
+# Provide /data/config.toml through a volume, as docker-compose.yml does.
 
 USER paste
 WORKDIR /data
