@@ -46,5 +46,5 @@ committing each one separately.
   attributes on the AST instead.
 - [x] 12. `main.go` `queryPaste`: the `time.Parse` error is discarded, so a
   malformed `updated_at` silently becomes the zero time.
-- [ ] 13. `web/app.js`: the logout handler has no `try`/`catch`, so a failed
+- [x] 13. `web/static/app.js`: the logout handler has no `try`/`catch`, so a failed
   request leaves the UI in a logged-in state with no error shown.

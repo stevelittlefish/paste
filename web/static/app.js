@@ -143,7 +143,12 @@ document.querySelector("#login-form").addEventListener("submit", async (event) =
 });
 
 logoutButton.addEventListener("click", async () => {
-  await request("/api/logout", { method: "POST" });
+  try {
+    await request("/api/logout", { method: "POST" });
+  } catch (error) {
+    message(error.message, true);
+    return;
+  }
   setAuth(false);
   await loadPaste(currentCode);
 });
