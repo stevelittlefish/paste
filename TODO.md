@@ -41,7 +41,7 @@ committing each one separately.
 
 ## Low
 
-- [ ] 11. `main.go` `renderMarkdown`: rewriting rendered HTML with
+- [x] 11. `main.go` `renderMarkdown`: rewriting rendered HTML with
   `strings.ReplaceAll` to add `target="_blank"` is fragile. Set the
   attributes on the AST instead.
 - [ ] 12. `main.go` `queryPaste`: the `time.Parse` error is discarded, so a

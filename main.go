@@ -30,8 +30,11 @@ import (
 	"time"
 
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 	_ "modernc.org/sqlite"
 )
 
@@ -187,14 +190,11 @@ func main() {
 		log.Fatal(err)
 	}
 	app := &server{
-		db:     db,
-		config: cfg,
-		index:  index,
-		logins: newLoginLimiter(),
-		markdown: goldmark.New(
-			goldmark.WithExtensions(extension.GFM, extension.Linkify),
-			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-		),
+		db:       db,
+		config:   cfg,
+		index:    index,
+		logins:   newLoginLimiter(),
+		markdown: newMarkdown(),
 	}
 
 	httpServer := &http.Server{
@@ -441,9 +441,38 @@ func (s *server) renderMarkdown(source string) string {
 	if err := s.markdown.Convert([]byte(source), &out); err != nil {
 		return template.HTMLEscapeString(source)
 	}
-	html := out.String()
-	html = strings.ReplaceAll(html, `<a href=`, `<a target="_blank" rel="noopener noreferrer" href=`)
-	return html
+	return out.String()
+}
+
+func newMarkdown() goldmark.Markdown {
+	return goldmark.New(
+		goldmark.WithExtensions(extension.GFM, extension.Linkify),
+		goldmark.WithParserOptions(
+			parser.WithAutoHeadingID(),
+			parser.WithASTTransformers(util.Prioritized(externalLinks{}, 100)),
+		),
+	)
+}
+
+// externalLinks marks every rendered link to open in a new tab. Setting the
+// attributes on the AST leaves the escaping to goldmark; the previous
+// string rewrite of the rendered HTML depended on the exact output format and
+// would have started injecting attributes into unintended places had the
+// renderer or its options ever changed.
+type externalLinks struct{}
+
+func (externalLinks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node.Kind() {
+		case ast.KindLink, ast.KindAutoLink:
+			node.SetAttributeString("target", []byte("_blank"))
+			node.SetAttributeString("rel", []byte("noopener noreferrer"))
+		}
+		return ast.WalkContinue, nil
+	})
 }
 
 func (s *server) authenticated(r *http.Request) bool {

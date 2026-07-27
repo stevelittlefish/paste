@@ -13,10 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/parser"
 )
 
 func testServer(t *testing.T) *server {
@@ -30,13 +26,10 @@ func testServer(t *testing.T) *server {
 		t.Fatal(err)
 	}
 	return &server{
-		db:     db,
-		config: config{Password: "qwe123"},
-		logins: newLoginLimiter(),
-		markdown: goldmark.New(
-			goldmark.WithExtensions(extension.GFM, extension.Linkify),
-			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-		),
+		db:       db,
+		config:   config{Password: "qwe123"},
+		logins:   newLoginLimiter(),
+		markdown: newMarkdown(),
 	}
 }
 
@@ -312,6 +305,58 @@ func TestSessionDependentResponsesAreNotCached(t *testing.T) {
 		if got := response.Header().Get("Cache-Control"); got != want {
 			t.Errorf("GET %s: Cache-Control = %q, want %q", path, got, want)
 		}
+	}
+}
+
+func TestRenderMarkdownLinks(t *testing.T) {
+	s := testServer(t)
+	for _, test := range []struct {
+		name, source string
+		want         []string
+		notWant      []string
+	}{
+		{
+			name:   "inline link opens in a new tab",
+			source: "[example](https://example.com)",
+			want:   []string{`target="_blank"`, `rel="noopener noreferrer"`, `href="https://example.com"`},
+		},
+		{
+			name:   "autolinked url opens in a new tab",
+			source: "see https://example.com for more",
+			want:   []string{`target="_blank"`, `rel="noopener noreferrer"`},
+		},
+		{
+			// The old string rewrite worked on rendered HTML, so anything that
+			// merely looked like a link tag was at risk of being rewritten.
+			name:    "link syntax inside a code span is left alone",
+			source:  "`<a href=\"https://example.com\">x</a>`",
+			want:    []string{"&lt;a href="},
+			notWant: []string{`target="_blank"`},
+		},
+		{
+			name:    "raw html is not passed through",
+			source:  `<a href="https://example.com">x</a>`,
+			notWant: []string{`<a href="https://example.com">`},
+		},
+		{
+			name:    "javascript urls are stripped",
+			source:  "[x](javascript:alert(1))",
+			notWant: []string{"javascript:"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			html := s.renderMarkdown(test.source)
+			for _, want := range test.want {
+				if !strings.Contains(html, want) {
+					t.Errorf("missing %q in:\n%s", want, html)
+				}
+			}
+			for _, notWant := range test.notWant {
+				if strings.Contains(html, notWant) {
+					t.Errorf("unexpected %q in:\n%s", notWant, html)
+				}
+			}
+		})
 	}
 }
 
