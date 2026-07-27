@@ -269,6 +269,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/pastes/{code}", s.getPaste)
 	mux.HandleFunc("PUT /api/pastes/{code}", s.savePaste)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
+	// Browsers ask for /favicon.ico directly when no <link rel="icon"> applies.
+	mux.Handle("GET /favicon.ico", http.RedirectHandler("/static/favicon.ico", http.StatusMovedPermanently))
 	return securityHeaders(mux)
 }
 
