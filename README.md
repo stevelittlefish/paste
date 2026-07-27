@@ -18,7 +18,11 @@ configuration is `qwe123`.
 
 `run.sh` runs from the repository directory, so it works regardless of your
 current working directory. The config and development database live together
-under `data/`. To use another config file without the script:
+under `data/`. The committed config listens on all network interfaces; change
+its address to `127.0.0.1:3948` if paste should only be reachable from this
+computer.
+
+To use another config file without the script:
 
 ```sh
 go run . -config /path/to/config.toml
@@ -35,13 +39,25 @@ Build and run the server with the committed config and local `data/` directory:
 docker compose up --build -d
 ```
 
-The container listens at <http://127.0.0.1:3948>. Compose mounts `./data` at
-`/data`, so it uses the same `data/config.toml` and `data/paste.db` as a local
-development run. To make Docker-created database files belong to your host
-user instead of root, supply your user and group IDs when starting Compose:
+Compose publishes port 3948 on the host, and the app is available at
+<http://127.0.0.1:3948>. It mounts `./data` at `/data`, so it uses the same
+`data/config.toml` and `data/paste.db` as a local development run. The default
+Compose process runs as root so the bind mount works regardless of host
+ownership; the container root filesystem is read-only and additional
+privileges are disabled.
+
+To make Docker-created database files belong to your host user instead, supply
+your user and group IDs when starting Compose:
 
 ```sh
 PUID="$(id -u)" PGID="$(id -g)" docker compose up --build -d
+```
+
+View logs or stop the service with:
+
+```sh
+docker compose logs -f
+docker compose down
 ```
 
 To keep both the configuration and database under `/srv/paste`, start with the
@@ -65,6 +81,8 @@ beside it.
 
 ## Configuration
 
+The committed configuration is `data/config.toml`:
+
 ```toml
 [server]
 address = "0.0.0.0:3948"
@@ -76,10 +94,38 @@ path = "paste.db"
 password = "qwe123"
 ```
 
-Put the service behind HTTPS before exposing it to a network. Change the
-default password in any real deployment. Use `127.0.0.1:3948` instead if the
-server should only accept connections from the local machine; Docker port
-publishing requires `0.0.0.0:3948`.
+| Setting | Meaning |
+| --- | --- |
+| `server.address` | TCP address and port on which the HTTP server listens. |
+| `database.path` | SQLite file path. Relative paths are resolved beside the config file. |
+| `auth.password` | Global password used by every authenticated user. |
+
+Docker requires the server to listen on `0.0.0.0:3948` so traffic forwarded
+into the container can reach it. The Compose port mapping publishes port 3948
+on every host interface by default; bind it to loopback as
+`127.0.0.1:3948:3948` in `docker-compose.yml` if it should only be reachable
+from the Docker host.
+
+Change the default password in any real deployment and put the service behind
+HTTPS before exposing it to a network.
+
+## Data and backups
+
+The config, database, and SQLite sidecar files all live in the selected data
+directory (`./data` by default or `/srv/paste` with the example override).
+Database files are ignored by Git.
+
+For a simple consistent backup, stop the server and copy the whole data
+directory:
+
+```sh
+docker compose down
+cp -a data data.backup
+```
+
+Restore by replacing the data directory while the server is stopped. Do not
+copy only `paste.db` while the server is running because recent writes may
+still be in its WAL file.
 
 ## Using paste
 
@@ -108,6 +154,13 @@ pull request.
 
 The server embeds the files in `web/` into the Go binary. Restart the server
 after changing frontend files.
+
+Useful container checks are:
+
+```sh
+docker compose config
+docker build -t paste .
+```
 
 ## Licence
 
