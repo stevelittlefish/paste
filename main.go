@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -69,7 +70,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", cfg.DBPath)
+	db, err := sql.Open("sqlite", databaseDSN(cfg.DBPath))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -370,10 +371,18 @@ func stripComment(line string) string {
 	return line
 }
 
+// databaseDSN turns a filesystem path into a driver DSN. Both pragmas are
+// per-connection settings, so they have to travel in the DSN: database/sql
+// opens further connections on demand, and running them once against a single
+// pooled connection would leave the rest with a busy timeout of zero, failing
+// concurrent writes immediately with SQLITE_BUSY.
+func databaseDSN(path string) string {
+	escaped := (&url.URL{Path: path}).EscapedPath()
+	return "file:" + escaped + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+}
+
 func initDB(db *sql.DB) error {
 	_, err := db.Exec(`
-		PRAGMA journal_mode = WAL;
-		PRAGMA busy_timeout = 5000;
 		CREATE TABLE IF NOT EXISTS pastes (
 			code TEXT PRIMARY KEY,
 			content TEXT NOT NULL,

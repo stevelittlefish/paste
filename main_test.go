@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,36 @@ password = "a#b\"c"
 	}
 	if cfg.Address != "127.0.0.1:3948" {
 		t.Errorf("address = %q", cfg.Address)
+	}
+}
+
+func TestConcurrentSavesShareBusyTimeout(t *testing.T) {
+	db, err := sql.Open("sqlite", databaseDSN(filepath.Join(t.TempDir(), "paste.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := initDB(db); err != nil {
+		t.Fatal(err)
+	}
+	// Concurrent writers force the pool to open connections beyond the one
+	// initDB used; without a DSN-level busy timeout these fail immediately
+	// with SQLITE_BUSY rather than waiting for the write lock.
+	errs := make(chan error, 8)
+	for i := 0; i < cap(errs); i++ {
+		go func(i int) {
+			_, err := db.Exec(
+				`INSERT INTO pastes(code, content, public, updated_at) VALUES (?, ?, 1, ?)`,
+				"code-"+strconv.Itoa(i), strings.Repeat("x", 64*1024),
+				time.Now().UTC().Format(time.RFC3339Nano),
+			)
+			errs <- err
+		}(i)
+	}
+	for i := 0; i < cap(errs); i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

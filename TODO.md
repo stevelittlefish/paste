@@ -9,7 +9,7 @@ committing each one separately.
   `strings.SplitN(raw, "#", 2)[0]` runs before quote parsing, so
   `password = "a#b"` is truncated and startup fails with the misleading
   `values must be quoted`. Strip comments only outside quoted strings.
-- [ ] 2. `main.go` `initDB`: `PRAGMA busy_timeout` is per-connection but set
+- [x] 2. `main.go` `initDB`: `PRAGMA busy_timeout` is per-connection but set
   once on one pooled connection. Concurrent writes on a later connection get
   the default timeout of 0 and fail with `SQLITE_BUSY`. Set it in the DSN
   and/or limit the pool to one writer.
