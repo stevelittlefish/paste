@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -269,7 +270,7 @@ func TestUnknownPathsReturnNotFound(t *testing.T) {
 		"/p/hello/extra":         http.StatusNotFound,
 		"/favicon.ico":           http.StatusNotFound,
 		"/totally-made-up":       http.StatusNotFound,
-		"/api/pastes":            http.StatusNotFound,
+		"/api/pastes":            http.StatusUnauthorized,
 		"/static/style.css":      http.StatusOK,
 		"/static/app.js":         http.StatusOK,
 		"/static/web/style.css":  http.StatusNotFound,
@@ -297,6 +298,7 @@ func TestSessionDependentResponsesAreNotCached(t *testing.T) {
 		"/":                   "no-store",
 		"/p/hello":            "no-store",
 		"/api/pastes/latest":  "no-store",
+		"/api/pastes":         "no-store",
 		"/api/pastes/missing": "no-store",
 		"/static/style.css":   "",
 	} {
@@ -401,6 +403,88 @@ func TestPrivatePasteRequiresLogin(t *testing.T) {
 	s.getPaste(response, request)
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("got status %d, want 404", response.Code)
+	}
+}
+
+func TestListPastesRequiresLogin(t *testing.T) {
+	s := testServer(t)
+	response := httptest.NewRecorder()
+	s.listPastes(response, httptest.NewRequest(http.MethodGet, "/api/pastes", nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.Code)
+	}
+}
+
+func TestListPastesNewestFirstAndPaginates(t *testing.T) {
+	s := testServer(t)
+	for i := 0; i < pastesPerPage+3; i++ {
+		_, err := s.db.Exec(
+			`INSERT INTO pastes(code, content, public, updated_at) VALUES (?, ?, ?, ?)`,
+			fmt.Sprintf("paste-%02d", i), "", i%2,
+			time.Date(2026, time.January, 1, 0, i, 0, 0, time.UTC).Format(time.RFC3339Nano),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loginResponse := httptest.NewRecorder()
+	s.login(loginResponse, httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"password":"qwe123"}`)))
+	cookie := loginResponse.Result().Cookies()[0]
+
+	type listResponse struct {
+		Pastes     []pasteSummary `json:"pastes"`
+		Page       int            `json:"page"`
+		TotalPages int            `json:"total_pages"`
+		Total      int            `json:"total"`
+	}
+	list := func(page string) listResponse {
+		request := httptest.NewRequest(http.MethodGet, "/api/pastes?page="+page, nil)
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		s.listPastes(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("page %s: status = %d: %s", page, response.Code, response.Body.String())
+		}
+		var got listResponse
+		if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	first := list("1")
+	if len(first.Pastes) != pastesPerPage || first.Pastes[0].Code != "paste-22" ||
+		first.Pastes[pastesPerPage-1].Code != "paste-03" {
+		t.Fatalf("unexpected first page: %+v", first.Pastes)
+	}
+	if first.Total != 23 || first.TotalPages != 2 || first.Page != 1 {
+		t.Fatalf("unexpected pagination: %+v", first)
+	}
+	if first.Pastes[0].Public {
+		t.Error("private pastes should be included for authenticated users")
+	}
+
+	second := list("2")
+	if len(second.Pastes) != 3 || second.Pastes[0].Code != "paste-02" ||
+		second.Pastes[2].Code != "paste-00" {
+		t.Fatalf("unexpected second page: %+v", second.Pastes)
+	}
+}
+
+func TestListPastesRejectsInvalidPage(t *testing.T) {
+	s := testServer(t)
+	loginResponse := httptest.NewRecorder()
+	s.login(loginResponse, httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"password":"qwe123"}`)))
+
+	request := httptest.NewRequest(http.MethodGet, "/api/pastes?page=zero", nil)
+	request.AddCookie(loginResponse.Result().Cookies()[0])
+	response := httptest.NewRecorder()
+	s.listPastes(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
 	}
 }
 

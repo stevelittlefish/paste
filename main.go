@@ -75,6 +75,14 @@ type paste struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type pasteSummary struct {
+	Code      string    `json:"code"`
+	Public    bool      `json:"public"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+const pastesPerPage = 20
+
 type server struct {
 	db       *sql.DB
 	config   config
@@ -253,8 +261,10 @@ func (s *server) routes() http.Handler {
 	// match that would render the index for every unmatched path.
 	mux.HandleFunc("GET /{$}", s.indexPage)
 	mux.HandleFunc("GET /p/{code}", s.indexPage)
+	mux.HandleFunc("GET /browse", s.indexPage)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("GET /api/pastes", s.listPastes)
 	mux.HandleFunc("GET /api/pastes/latest", s.latestPaste)
 	mux.HandleFunc("GET /api/pastes/{code}", s.getPaste)
 	mux.HandleFunc("PUT /api/pastes/{code}", s.savePaste)
@@ -287,7 +297,8 @@ func (s *server) indexPage(w http.ResponseWriter, r *http.Request) {
 	data := struct {
 		Authenticated bool
 		InitialCode   string
-	}{s.authenticated(r), code}
+		InitialBrowse bool
+	}{s.authenticated(r), code, r.URL.Path == "/browse"}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.index.Execute(w, data); err != nil {
 		log.Printf("render index: %v", err)
@@ -360,6 +371,78 @@ func (s *server) latestPaste(w http.ResponseWriter, r *http.Request) {
 	}
 	query += ` ORDER BY updated_at DESC LIMIT 1`
 	s.queryPaste(w, query)
+}
+
+func (s *server) listPastes(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticated(r) {
+		writeError(w, http.StatusUnauthorized, "login required")
+		return
+	}
+	page := 1
+	if raw := r.URL.Query().Get("page"); raw != "" {
+		var err error
+		page, err = strconv.Atoi(raw)
+		if err != nil || page < 1 {
+			writeError(w, http.StatusBadRequest, "page must be a positive integer")
+			return
+		}
+	}
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pastes`).Scan(&total); err != nil {
+		log.Printf("count pastes: %v", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	totalPages := (total + pastesPerPage - 1) / pastesPerPage
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+
+	rows, err := s.db.Query(`
+		SELECT code, public, updated_at
+		FROM pastes
+		ORDER BY updated_at DESC, code ASC
+		LIMIT ? OFFSET ?
+	`, pastesPerPage, (page-1)*pastesPerPage)
+	if err != nil {
+		log.Printf("list pastes: %v", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	defer rows.Close()
+
+	items := make([]pasteSummary, 0, pastesPerPage)
+	for rows.Next() {
+		var item pasteSummary
+		var public int
+		var updated string
+		if err := rows.Scan(&item.Code, &public, &updated); err != nil {
+			log.Printf("scan paste list: %v", err)
+			writeError(w, http.StatusInternalServerError, "database error")
+			return
+		}
+		item.Public = public == 1
+		item.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+		if err != nil {
+			log.Printf("paste %s: unparsable updated_at %q: %v", item.Code, updated, err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("iterate paste list: %v", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pastes":      items,
+		"page":        page,
+		"total_pages": totalPages,
+		"total":       total,
+	})
 }
 
 func (s *server) getPaste(w http.ResponseWriter, r *http.Request) {

@@ -9,7 +9,8 @@
   <link rel="preload" href="/static/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
 </head>
-<body data-authenticated="{{.Authenticated}}" data-initial-code="{{.InitialCode}}">
+<body data-authenticated="{{.Authenticated}}" data-initial-code="{{.InitialCode}}"
+      data-initial-browse="{{.InitialBrowse}}">
   <header class="topbar">
     <a class="brand" href="/" aria-label="Paste home">paste</a>
     <form id="code-form" class="code-form">
@@ -26,6 +27,7 @@
     <div class="tabs" role="tablist" aria-label="Paste view">
       <button id="read-tab" class="tab active" role="tab" aria-selected="true">Read</button>
       <button id="edit-tab" class="tab" role="tab" aria-selected="false">Edit</button>
+      <button id="browse-tab" class="tab browse-tab" role="tab" aria-selected="false" hidden>Browse</button>
     </div>
 
     <p id="status" class="status" role="status"></p>
@@ -47,6 +49,11 @@
           <button type="submit">Save</button>
         </div>
       </form>
+    </section>
+
+    <section id="browse-panel" role="tabpanel" aria-labelledby="browse-tab" hidden>
+      <div id="paste-list" class="paste-list"></div>
+      <nav id="pagination" class="pagination" aria-label="Paste pages"></nav>
     </section>
   </main>
 

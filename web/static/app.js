@@ -9,29 +9,40 @@ const readPanel = document.querySelector("#read-panel");
 const editPanel = document.querySelector("#edit-panel");
 const readTab = document.querySelector("#read-tab");
 const editTab = document.querySelector("#edit-tab");
+const browseTab = document.querySelector("#browse-tab");
+const browsePanel = document.querySelector("#browse-panel");
+const pasteList = document.querySelector("#paste-list");
+const pagination = document.querySelector("#pagination");
 const loginButton = document.querySelector("#login-button");
 const logoutButton = document.querySelector("#logout-button");
 const loginDialog = document.querySelector("#login-dialog");
 
 let authenticated = body.dataset.authenticated === "true";
 let currentCode = body.dataset.initialCode || "";
+let currentView = body.dataset.initialBrowse === "true" ? "browse" : "read";
 
 function setAuth(value) {
   authenticated = value;
   loginButton.hidden = value;
   logoutButton.hidden = !value;
   editTab.hidden = !value;
+  browseTab.hidden = !value;
   if (!value) showTab("read");
 }
 
 function showTab(name) {
   const editing = name === "edit" && authenticated;
+  const browsing = name === "browse" && authenticated;
+  currentView = browsing ? "browse" : editing ? "edit" : "read";
   editPanel.hidden = !editing;
-  readPanel.hidden = editing;
+  browsePanel.hidden = !browsing;
+  readPanel.hidden = editing || browsing;
   editTab.classList.toggle("active", editing);
-  readTab.classList.toggle("active", !editing);
+  browseTab.classList.toggle("active", browsing);
+  readTab.classList.toggle("active", !editing && !browsing);
   editTab.setAttribute("aria-selected", String(editing));
-  readTab.setAttribute("aria-selected", String(!editing));
+  browseTab.setAttribute("aria-selected", String(browsing));
+  readTab.setAttribute("aria-selected", String(!editing && !browsing));
   if (editing) editor.focus();
 }
 
@@ -77,6 +88,74 @@ async function loadPaste(code = "") {
   }
 }
 
+function browsePageFromURL() {
+  const page = Number(new URLSearchParams(location.search).get("page"));
+  return Number.isInteger(page) && page > 0 ? page : 1;
+}
+
+function pageButton(label, page, disabled = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.disabled = disabled;
+  if (!disabled) button.addEventListener("click", () => openBrowse(page));
+  return button;
+}
+
+async function loadBrowse(page = 1) {
+  showTab("browse");
+  message("Loading pastes…");
+  try {
+    const data = await request(`/api/pastes?page=${page}`);
+    pasteList.replaceChildren();
+    if (data.pastes.length === 0) {
+      const emptyMessage = document.createElement("p");
+      emptyMessage.className = "browse-empty";
+      emptyMessage.textContent = "No pastes yet.";
+      pasteList.append(emptyMessage);
+    } else {
+      for (const paste of data.pastes) {
+        const link = document.createElement("a");
+        link.className = "paste-list-item";
+        link.href = `/p/${encodeURIComponent(paste.code)}`;
+        link.addEventListener("click", (event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          history.pushState({ code: paste.code }, "", link.href);
+          showTab("read");
+          loadPaste(paste.code);
+        });
+
+        const code = document.createElement("strong");
+        code.textContent = paste.code;
+        const details = document.createElement("span");
+        const updated = new Date(paste.updated_at);
+        const date = Number.isNaN(updated.valueOf()) ? "unknown date" : updated.toLocaleString();
+        details.textContent = `${date} · ${paste.public ? "public" : "private"}`;
+        link.append(code, details);
+        pasteList.append(link);
+      }
+    }
+    pagination.replaceChildren(
+      pageButton("Previous", data.page - 1, data.page <= 1),
+      Object.assign(document.createElement("span"), {
+        textContent: `Page ${data.page} of ${data.total_pages}`
+      }),
+      pageButton("Next", data.page + 1, data.page >= data.total_pages)
+    );
+    message(`${data.total} paste${data.total === 1 ? "" : "s"} · newest first`);
+    if (data.page !== page) history.replaceState({ browse: true }, "", `/browse?page=${data.page}`);
+  } catch (error) {
+    message(error.message, true);
+  }
+}
+
+function openBrowse(page = 1) {
+  const query = page > 1 ? `?page=${page}` : "";
+  history.pushState({ browse: true }, "", `/browse${query}`);
+  loadBrowse(page);
+}
+
 document.querySelector("#code-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const code = codeInput.value.trim();
@@ -118,8 +197,17 @@ document.querySelector("#edit-form").addEventListener("submit", async (event) =>
   }
 });
 
-readTab.addEventListener("click", () => showTab("read"));
+readTab.addEventListener("click", () => {
+  const leavingBrowse = currentView === "browse";
+  showTab("read");
+  if (leavingBrowse) {
+    const path = currentCode ? `/p/${encodeURIComponent(currentCode)}` : "/";
+    history.pushState({ code: currentCode }, "", path);
+    loadPaste(currentCode);
+  }
+});
 editTab.addEventListener("click", () => showTab("edit"));
+browseTab.addEventListener("click", () => openBrowse());
 loginButton.addEventListener("click", () => loginDialog.showModal());
 document.querySelector("#cancel-login").addEventListener("click", () => loginDialog.close());
 
@@ -150,13 +238,26 @@ logoutButton.addEventListener("click", async () => {
     return;
   }
   setAuth(false);
+  if (location.pathname === "/browse") {
+    const path = currentCode ? `/p/${encodeURIComponent(currentCode)}` : "/";
+    history.replaceState({ code: currentCode }, "", path);
+  }
   await loadPaste(currentCode);
 });
 
 window.addEventListener("popstate", () => {
+  if (location.pathname === "/browse") {
+    loadBrowse(browsePageFromURL());
+    return;
+  }
   const match = location.pathname.match(/^\/p\/([a-z0-9-]+)$/);
+  showTab("read");
   loadPaste(match ? match[1] : "");
 });
 
 setAuth(authenticated);
-loadPaste(currentCode);
+if (currentView === "browse" && authenticated) {
+  loadBrowse(browsePageFromURL());
+} else {
+  loadPaste(currentCode);
+}
