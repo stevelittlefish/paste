@@ -32,7 +32,7 @@ committing each one separately.
 
 ## Low-medium
 
-- [ ] 8. `main.go` `routes`: `GET /` is a prefix pattern, so every unmatched
+- [x] 8. `main.go` `routes`: `GET /` is a prefix pattern, so every unmatched
   path renders the index with 200 instead of 404. Use `GET /{$}`.
 - [ ] 9. `main.go` `routes`: `/static/` serves the whole embedded `web/`
   directory, including the raw `index.html` template source.

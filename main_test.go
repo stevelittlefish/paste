@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -257,6 +258,32 @@ func TestPasswordWarnings(t *testing.T) {
 	}
 	if got := passwordWarnings(config{Password: "short", Address: local}); len(got) != 1 {
 		t.Errorf("short password: got %d warnings %q, want 1", len(got), got)
+	}
+}
+
+func TestUnknownPathsReturnNotFound(t *testing.T) {
+	s := testServer(t)
+	index, err := template.ParseFS(webFS, "web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.index = index
+	routes := s.routes()
+
+	for path, want := range map[string]int{
+		"/":                     http.StatusOK,
+		"/p/hello":              http.StatusOK,
+		"/p/hello/extra":        http.StatusNotFound,
+		"/favicon.ico":          http.StatusNotFound,
+		"/totally-made-up":      http.StatusNotFound,
+		"/api/pastes":           http.StatusNotFound,
+		"/static/web/style.css": http.StatusOK,
+	} {
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != want {
+			t.Errorf("GET %s: status = %d, want %d", path, response.Code, want)
+		}
 	}
 }
 

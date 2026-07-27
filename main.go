@@ -235,7 +235,9 @@ func passwordWarnings(cfg config) []string {
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", s.indexPage)
+	// {$} anchors the pattern to the root exactly; a bare "GET /" is a prefix
+	// match that would render the index for every unmatched path.
+	mux.HandleFunc("GET /{$}", s.indexPage)
 	mux.HandleFunc("GET /p/{code}", s.indexPage)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
