@@ -167,6 +167,12 @@ after changing frontend files. Only `web/static/` is published, at `/static/`;
 `web/index.html` is a template rendered by the server and is never served as a
 file.
 
+The interface uses two vendored typefaces, Bricolage Grotesque and Space Mono,
+stored as `woff2` subsets in `web/static/fonts/`. Both are licensed under the
+SIL Open Font License 1.1. They are self-hosted deliberately: the app makes no
+third-party requests, and the `Content-Security-Policy` header allows fonts
+only from the app's own origin.
+
 Useful container checks are:
 
 ```sh
