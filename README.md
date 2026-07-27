@@ -63,6 +63,9 @@ Run the test suite with:
 go test ./...
 ```
 
+The same unit tests run automatically in GitHub Actions for every push and
+pull request.
+
 The server embeds the files in `web/` into the Go binary. Restart the server
 after changing frontend files.
 
