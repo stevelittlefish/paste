@@ -129,8 +129,9 @@ async function loadBrowse(page = 1) {
         const code = document.createElement("strong");
         code.textContent = paste.code;
         const details = document.createElement("span");
-        const updated = new Date(paste.updated_at);
-        const date = Number.isNaN(updated.valueOf()) ? "unknown date" : updated.toLocaleString();
+        const updated = paste.updated_at ? new Date(paste.updated_at) : null;
+        const date =
+          updated && !Number.isNaN(updated.valueOf()) ? updated.toLocaleString() : "unknown date";
         details.textContent = `${date} · ${paste.public ? "public" : "private"}`;
         link.append(code, details);
         pasteList.append(link);
@@ -247,8 +248,11 @@ logoutButton.addEventListener("click", async () => {
 
 window.addEventListener("popstate", () => {
   if (location.pathname === "/browse") {
-    loadBrowse(browsePageFromURL());
-    return;
+    if (authenticated) {
+      loadBrowse(browsePageFromURL());
+      return;
+    }
+    history.replaceState({ code: currentCode }, "", currentCode ? `/p/${encodeURIComponent(currentCode)}` : "/");
   }
   const match = location.pathname.match(/^\/p\/([a-z0-9-]+)$/);
   showTab("read");

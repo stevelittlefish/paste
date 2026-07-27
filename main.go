@@ -76,9 +76,9 @@ type paste struct {
 }
 
 type pasteSummary struct {
-	Code      string    `json:"code"`
-	Public    bool      `json:"public"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Code      string     `json:"code"`
+	Public    bool       `json:"public"`
+	UpdatedAt *time.Time `json:"updated_at"`
 }
 
 const pastesPerPage = 20
@@ -426,9 +426,10 @@ func (s *server) listPastes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item.Public = public == 1
-		item.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
-		if err != nil {
+		if parsed, err := time.Parse(time.RFC3339Nano, updated); err != nil {
 			log.Printf("paste %s: unparsable updated_at %q: %v", item.Code, updated, err)
+		} else {
+			item.UpdatedAt = &parsed
 		}
 		items = append(items, item)
 	}
