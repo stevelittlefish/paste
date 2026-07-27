@@ -390,7 +390,13 @@ func (s *server) queryPaste(w http.ResponseWriter, query string, args ...any) {
 		return
 	}
 	p.Public = public == 1
-	p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	// A row written by hand or by another version can hold a timestamp this
+	// does not understand. Reporting the zero time is still the most useful
+	// answer, but the cause should not vanish silently.
+	p.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+	if err != nil {
+		log.Printf("paste %s: unparsable updated_at %q: %v", p.Code, updated, err)
+	}
 	p.HTML = s.renderMarkdown(p.Content)
 	writeJSON(w, http.StatusOK, p)
 }

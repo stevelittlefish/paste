@@ -360,6 +360,31 @@ func TestRenderMarkdownLinks(t *testing.T) {
 	}
 }
 
+func TestUnparsableTimestampIsReportedAsZero(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.db.Exec(
+		`INSERT INTO pastes(code, content, public, updated_at) VALUES (?, ?, 1, ?)`,
+		"odd", "hello", "not a timestamp",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/pastes/odd", nil)
+	request.SetPathValue("code", "odd")
+	response := httptest.NewRecorder()
+	s.getPaste(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	var got paste
+	if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.UpdatedAt.IsZero() {
+		t.Errorf("updated_at = %v, want the zero time", got.UpdatedAt)
+	}
+}
+
 func TestPrivatePasteRequiresLogin(t *testing.T) {
 	s := testServer(t)
 	_, err := s.db.Exec(

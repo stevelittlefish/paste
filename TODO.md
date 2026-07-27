@@ -44,7 +44,7 @@ committing each one separately.
 - [x] 11. `main.go` `renderMarkdown`: rewriting rendered HTML with
   `strings.ReplaceAll` to add `target="_blank"` is fragile. Set the
   attributes on the AST instead.
-- [ ] 12. `main.go` `queryPaste`: the `time.Parse` error is discarded, so a
+- [x] 12. `main.go` `queryPaste`: the `time.Parse` error is discarded, so a
   malformed `updated_at` silently becomes the zero time.
 - [ ] 13. `web/app.js`: the logout handler has no `try`/`catch`, so a failed
   request leaves the UI in a logged-in state with no error shown.
