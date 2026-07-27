@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -36,6 +37,19 @@ import (
 
 //go:embed web/*
 var webFS embed.FS
+
+// staticFS is the subtree published at /static/. Serving webFS itself would
+// also expose web/index.html, the unrendered template, so assets live in
+// web/static and nothing outside it is reachable.
+var staticFS = mustSub(webFS, "web/static")
+
+func mustSub(fsys fs.FS, dir string) fs.FS {
+	sub, err := fs.Sub(fsys, dir)
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
 
 var codePattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 
@@ -244,8 +258,24 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/pastes/latest", s.latestPaste)
 	mux.HandleFunc("GET /api/pastes/{code}", s.getPaste)
 	mux.HandleFunc("PUT /api/pastes/{code}", s.savePaste)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(webFS)))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
 	return securityHeaders(mux)
+}
+
+// staticHandler serves the embedded assets, answering 404 for anything that is
+// not a regular file in staticFS. Going through fs.Stat first avoids the file
+// server's directory listings and its /index.html redirects, both of which
+// would answer something other than 404 for paths that do not exist.
+func staticHandler() http.Handler {
+	files := http.FileServerFS(staticFS)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info, err := fs.Stat(staticFS, strings.TrimPrefix(r.URL.Path, "/"))
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) indexPage(w http.ResponseWriter, r *http.Request) {

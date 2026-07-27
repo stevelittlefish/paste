@@ -163,7 +163,9 @@ The same unit tests run automatically in GitHub Actions for every push and
 pull request.
 
 The server embeds the files in `web/` into the Go binary. Restart the server
-after changing frontend files.
+after changing frontend files. Only `web/static/` is published, at `/static/`;
+`web/index.html` is a template rendered by the server and is never served as a
+file.
 
 Useful container checks are:
 

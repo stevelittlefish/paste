@@ -34,7 +34,7 @@ committing each one separately.
 
 - [x] 8. `main.go` `routes`: `GET /` is a prefix pattern, so every unmatched
   path renders the index with 200 instead of 404. Use `GET /{$}`.
-- [ ] 9. `main.go` `routes`: `/static/` serves the whole embedded `web/`
+- [x] 9. `main.go` `routes`: `/static/` serves the whole embedded `web/`
   directory, including the raw `index.html` template source.
 - [ ] 10. `main.go`: private paste and authenticated index responses have no
   `Cache-Control`, so they may be stored by shared caches or bfcache.

@@ -271,13 +271,17 @@ func TestUnknownPathsReturnNotFound(t *testing.T) {
 	routes := s.routes()
 
 	for path, want := range map[string]int{
-		"/":                     http.StatusOK,
-		"/p/hello":              http.StatusOK,
-		"/p/hello/extra":        http.StatusNotFound,
-		"/favicon.ico":          http.StatusNotFound,
-		"/totally-made-up":      http.StatusNotFound,
-		"/api/pastes":           http.StatusNotFound,
-		"/static/web/style.css": http.StatusOK,
+		"/":                      http.StatusOK,
+		"/p/hello":               http.StatusOK,
+		"/p/hello/extra":         http.StatusNotFound,
+		"/favicon.ico":           http.StatusNotFound,
+		"/totally-made-up":       http.StatusNotFound,
+		"/api/pastes":            http.StatusNotFound,
+		"/static/style.css":      http.StatusOK,
+		"/static/app.js":         http.StatusOK,
+		"/static/web/style.css":  http.StatusNotFound,
+		"/static/index.html":     http.StatusNotFound,
+		"/static/web/index.html": http.StatusNotFound,
 	} {
 		response := httptest.NewRecorder()
 		routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
