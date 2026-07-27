@@ -15,6 +15,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -61,6 +63,85 @@ type server struct {
 	config   config
 	index    *template.Template
 	markdown goldmark.Markdown
+	logins   *loginLimiter
+}
+
+const (
+	// A single global password is the whole authorisation model, so failed
+	// logins are capped to make online guessing impractical. The per-client
+	// cap is the one that matters day to day; the global cap is the backstop
+	// for an attacker spreading attempts across addresses, and is loose
+	// enough that it cannot be used to lock out a legitimate user for long.
+	maxLoginFailures       = 10
+	maxGlobalLoginFailures = 100
+	loginFailureWindow     = 15 * time.Minute
+)
+
+// loginLimiter counts recent failed logins per client address and in total.
+// It is deliberately in-memory: restarts clear it, which is acceptable for a
+// single-process service and keeps the deployment free of extra state.
+type loginLimiter struct {
+	mutex   sync.Mutex
+	clients map[string]*loginFailures
+	global  loginFailures
+}
+
+type loginFailures struct {
+	count int
+	until time.Time
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{clients: make(map[string]*loginFailures)}
+}
+
+// allow reports whether client may attempt a login now, and how long it must
+// wait if not.
+func (l *loginLimiter) allow(client string, now time.Time) (bool, time.Duration) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	l.prune(now)
+	if l.global.count >= maxGlobalLoginFailures && now.Before(l.global.until) {
+		return false, l.global.until.Sub(now)
+	}
+	if record, ok := l.clients[client]; ok && record.count >= maxLoginFailures && now.Before(record.until) {
+		return false, record.until.Sub(now)
+	}
+	return true, 0
+}
+
+func (l *loginLimiter) recordFailure(client string, now time.Time) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	l.prune(now)
+	record, ok := l.clients[client]
+	if !ok {
+		record = &loginFailures{}
+		l.clients[client] = record
+	}
+	record.count++
+	record.until = now.Add(loginFailureWindow)
+	l.global.count++
+	l.global.until = now.Add(loginFailureWindow)
+}
+
+func (l *loginLimiter) recordSuccess(client string) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	delete(l.clients, client)
+}
+
+// prune drops expired records; callers must hold the mutex. Doing this on
+// every call keeps the map from growing without a background goroutine.
+func (l *loginLimiter) prune(now time.Time) {
+	for client, record := range l.clients {
+		if !now.Before(record.until) {
+			delete(l.clients, client)
+		}
+	}
+	if !now.Before(l.global.until) {
+		l.global = loginFailures{}
+	}
 }
 
 func main() {
@@ -92,6 +173,7 @@ func main() {
 		db:     db,
 		config: cfg,
 		index:  index,
+		logins: newLoginLimiter(),
 		markdown: goldmark.New(
 			goldmark.WithExtensions(extension.GFM, extension.Linkify),
 			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
@@ -149,6 +231,13 @@ func (s *server) indexPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	client := clientAddress(r)
+	now := time.Now()
+	if allowed, retryAfter := s.logins.allow(client, now); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+		writeError(w, http.StatusTooManyRequests, "too many failed logins, try again later")
+		return
+	}
 	var body struct {
 		Password string `json:"password"`
 	}
@@ -157,10 +246,13 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(s.config.Password)) != 1 {
+		s.logins.recordFailure(client, now)
+		log.Printf("failed login from %s", client)
 		writeError(w, http.StatusUnauthorized, "incorrect password")
 		return
 	}
-	expires := time.Now().Add(7 * 24 * time.Hour)
+	s.logins.recordSuccess(client)
+	expires := now.Add(7 * 24 * time.Hour)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "paste_session",
 		Value:    s.sessionValue(expires),
@@ -420,6 +512,18 @@ func initDB(db *sql.DB) error {
 		CREATE INDEX IF NOT EXISTS pastes_updated_at ON pastes(updated_at DESC);
 	`)
 	return err
+}
+
+// clientAddress identifies the caller for rate limiting. It deliberately uses
+// the peer address rather than X-Forwarded-For, which a client can forge to
+// get a fresh bucket for every attempt; behind a reverse proxy every caller
+// collapses onto the proxy's address, which the global cap already covers.
+func clientAddress(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func validCode(code string) bool {

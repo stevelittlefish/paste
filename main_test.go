@@ -31,6 +31,7 @@ func testServer(t *testing.T) *server {
 	return &server{
 		db:     db,
 		config: config{Password: "qwe123"},
+		logins: newLoginLimiter(),
 		markdown: goldmark.New(
 			goldmark.WithExtensions(extension.GFM, extension.Linkify),
 			goldmark.WithParserOptions(parser.WithAutoHeadingID()),
@@ -187,6 +188,58 @@ func TestSessionCookieSecureFlag(t *testing.T) {
 			t.Errorf("secure_cookies=%q proto=%q: Secure = %v, want %v",
 				test.setting, test.forwardedProto, got, test.want)
 		}
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	s := testServer(t)
+	attempt := func(password, remoteAddr string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/login",
+			strings.NewReader(`{"password":"`+password+`"}`))
+		request.RemoteAddr = remoteAddr
+		response := httptest.NewRecorder()
+		s.login(response, request)
+		return response
+	}
+
+	for i := 0; i < maxLoginFailures; i++ {
+		if code := attempt("wrong", "10.0.0.1:1234").Code; code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status = %d, want 401", i, code)
+		}
+	}
+	blocked := attempt("wrong", "10.0.0.1:5678")
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Errorf("blocked attempt: status = %d, want 429", blocked.Code)
+	}
+	if blocked.Header().Get("Retry-After") == "" {
+		t.Error("blocked attempt: no Retry-After header")
+	}
+	// The correct password is refused too, otherwise the cap would not slow
+	// an attacker down at all.
+	if code := attempt("qwe123", "10.0.0.1:9999").Code; code != http.StatusTooManyRequests {
+		t.Errorf("blocked correct password: status = %d, want 429", code)
+	}
+	// A different client is unaffected while the global cap is far away.
+	if code := attempt("qwe123", "10.0.0.2:1234").Code; code != http.StatusOK {
+		t.Errorf("other client: status = %d, want 200", code)
+	}
+}
+
+func TestLoginLimiterForgetsAfterWindow(t *testing.T) {
+	limiter := newLoginLimiter()
+	start := time.Now()
+	for i := 0; i < maxLoginFailures; i++ {
+		limiter.recordFailure("10.0.0.1", start)
+	}
+	if allowed, _ := limiter.allow("10.0.0.1", start); allowed {
+		t.Error("client should be blocked immediately after hitting the cap")
+	}
+	later := start.Add(loginFailureWindow + time.Second)
+	if allowed, _ := limiter.allow("10.0.0.1", later); !allowed {
+		t.Error("client should be allowed once the window has passed")
+	}
+	if len(limiter.clients) != 0 {
+		t.Errorf("expired records were not pruned: %d left", len(limiter.clients))
 	}
 }
 

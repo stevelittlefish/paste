@@ -22,7 +22,7 @@ committing each one separately.
   worst-case JSON escaping and keep the semantic check in `savePaste`.
 - [x] 4. `main.go` `login`: the session cookie has no `Secure` flag, so a
   7-day credential can leak over a plaintext request.
-- [ ] 5. `main.go` `login`: no rate limiting or backoff, so the single global
+- [x] 5. `main.go` `login`: no rate limiting or backoff, so the single global
   password can be brute forced at full speed.
 - [ ] 6. `Dockerfile`: the image bakes in the committed default config, so a
   plain `docker run` starts a network-reachable server with a password

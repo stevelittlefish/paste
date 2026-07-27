@@ -115,6 +115,10 @@ from the Docker host.
 Change the default password in any real deployment and put the service behind
 HTTPS before exposing it to a network.
 
+Failed logins are capped at 10 per client address and 100 in total per 15
+minutes, after which `/api/login` answers `429` with a `Retry-After` header.
+The counters are held in memory and reset when the server restarts.
+
 ## Data and backups
 
 The config, database, and SQLite sidecar files all live in the selected data
