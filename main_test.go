@@ -291,6 +291,30 @@ func TestUnknownPathsReturnNotFound(t *testing.T) {
 	}
 }
 
+func TestSessionDependentResponsesAreNotCached(t *testing.T) {
+	s := testServer(t)
+	index, err := template.ParseFS(webFS, "web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.index = index
+	routes := s.routes()
+
+	for path, want := range map[string]string{
+		"/":                   "no-store",
+		"/p/hello":            "no-store",
+		"/api/pastes/latest":  "no-store",
+		"/api/pastes/missing": "no-store",
+		"/static/style.css":   "",
+	} {
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := response.Header().Get("Cache-Control"); got != want {
+			t.Errorf("GET %s: Cache-Control = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestPrivatePasteRequiresLogin(t *testing.T) {
 	s := testServer(t)
 	_, err := s.db.Exec(

@@ -36,7 +36,7 @@ committing each one separately.
   path renders the index with 200 instead of 404. Use `GET /{$}`.
 - [x] 9. `main.go` `routes`: `/static/` serves the whole embedded `web/`
   directory, including the raw `index.html` template source.
-- [ ] 10. `main.go`: private paste and authenticated index responses have no
+- [x] 10. `main.go`: private paste and authenticated index responses have no
   `Cache-Control`, so they may be stored by shared caches or bfcache.
 
 ## Low

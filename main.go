@@ -640,6 +640,13 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		// Paste content and the rendered index depend on the session cookie,
+		// so a shared cache or the back-forward cache could otherwise re-serve
+		// a private paste to someone who is no longer authenticated. The
+		// embedded assets are identical for everyone and stay cacheable.
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
