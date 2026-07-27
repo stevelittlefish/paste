@@ -27,7 +27,7 @@ committing each one separately.
 - [x] 6. `Dockerfile`: the image bakes in the committed default config, so a
   plain `docker run` starts a network-reachable server with a password
   published in this repository.
-- [ ] 7. `main.go` `loadConfig`: only an empty password is rejected. Warn
+- [x] 7. `main.go` `loadConfig`: only an empty password is rejected. Warn
   loudly when the configured password is the shipped default.
 
 ## Low-medium

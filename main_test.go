@@ -243,6 +243,23 @@ func TestLoginLimiterForgetsAfterWindow(t *testing.T) {
 	}
 }
 
+func TestPasswordWarnings(t *testing.T) {
+	local := "127.0.0.1:3948"
+	if got := passwordWarnings(config{Password: "a-long-enough-password", Address: "0.0.0.0:3948"}); len(got) != 0 {
+		t.Errorf("strong password: got warnings %q, want none", got)
+	}
+	if got := passwordWarnings(config{Password: defaultPassword, Address: local}); len(got) != 2 {
+		t.Errorf("default password: got %d warnings %q, want 2", len(got), got)
+	}
+	// The exposed-address note is added only alongside a password warning.
+	if got := passwordWarnings(config{Password: defaultPassword, Address: "0.0.0.0:3948"}); len(got) != 3 {
+		t.Errorf("default password on a public address: got %d warnings %q, want 3", len(got), got)
+	}
+	if got := passwordWarnings(config{Password: "short", Address: local}); len(got) != 1 {
+		t.Errorf("short password: got %d warnings %q, want 1", len(got), got)
+	}
+}
+
 func TestPrivatePasteRequiresLogin(t *testing.T) {
 	s := testServer(t)
 	_, err := s.db.Exec(

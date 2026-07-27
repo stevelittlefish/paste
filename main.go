@@ -156,6 +156,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	for _, warning := range passwordWarnings(cfg) {
+		log.Printf("WARNING: %s", warning)
+	}
 	db, err := sql.Open("sqlite", databaseDSN(cfg.DBPath))
 	if err != nil {
 		log.Fatal(err)
@@ -199,6 +202,35 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
+}
+
+// defaultPassword is the password in the committed data/config.toml. It is
+// public, so any deployment still using it is effectively unauthenticated.
+const defaultPassword = "qwe123"
+
+const minPasswordLength = 12
+
+// passwordWarnings describes anything alarming about the configured password.
+// These are warnings rather than errors so an existing deployment is never
+// locked out by an upgrade, but they are logged at startup where an operator
+// who has forgotten to edit the config will see them.
+func passwordWarnings(cfg config) []string {
+	var warnings []string
+	if cfg.Password == defaultPassword {
+		warnings = append(warnings,
+			"auth.password is still the default from the repository, which is public: change it now")
+	}
+	if len(cfg.Password) < minPasswordLength {
+		warnings = append(warnings,
+			fmt.Sprintf("auth.password is shorter than %d characters and is exposed to guessing", minPasswordLength))
+	}
+	// Only worth saying when the password is already weak: Docker deployments
+	// legitimately bind 0.0.0.0 and should not be nagged on every start.
+	if len(warnings) > 0 && !strings.HasPrefix(cfg.Address, "127.0.0.1:") && !strings.HasPrefix(cfg.Address, "localhost:") {
+		warnings = append(warnings,
+			fmt.Sprintf("server.address %s accepts connections from other hosts", cfg.Address))
+	}
+	return warnings
 }
 
 func (s *server) routes() http.Handler {
