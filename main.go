@@ -148,7 +148,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(s.config.Password)) != 1 {
@@ -233,10 +233,10 @@ func (s *server) savePaste(w http.ResponseWriter, r *http.Request) {
 		Public  bool   `json:"public"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeDecodeError(w, err)
 		return
 	}
-	if len(body.Content) > 2*1024*1024 {
+	if len(body.Content) > maxContentBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "paste is too large")
 		return
 	}
@@ -398,8 +398,14 @@ func validCode(code string) bool {
 	return len(code) > 0 && len(code) <= 100 && codePattern.MatchString(code)
 }
 
+// maxContentBytes is the largest paste content accepted, measured after JSON
+// decoding. JSON escaping can expand a byte up to six times (control
+// characters become \u00XX), so the raw body is allowed to be correspondingly
+// larger; the real limit is enforced on the decoded string in savePaste.
+const maxContentBytes = 2 * 1024 * 1024
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024+1024)
+	r.Body = http.MaxBytesReader(w, r.Body, 6*maxContentBytes+1024)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
@@ -415,6 +421,18 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+// writeDecodeError reports an oversized body as 413 rather than dressing it up
+// as a malformed request, which read like a client bug for a paste that was
+// merely large.
+func writeDecodeError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request is too large")
+		return
+	}
+	writeError(w, http.StatusBadRequest, err.Error())
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {

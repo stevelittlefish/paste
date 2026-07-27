@@ -16,7 +16,7 @@ committing each one separately.
 
 ## Medium
 
-- [ ] 3. `main.go` `decodeJSON`: the 2 MiB limit is documented against decoded
+- [x] 3. `main.go` `decodeJSON`: the 2 MiB limit is documented against decoded
   content but enforced on the encoded JSON body, so a valid paste full of
   quotes or newlines is rejected with `400 request body too large`. Allow for
   worst-case JSON escaping and keep the semantic check in `savePaste`.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -127,6 +128,35 @@ func TestConcurrentSavesShareBusyTimeout(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSaveAcceptsHeavilyEscapedContentAndRejectsOversized(t *testing.T) {
+	s := testServer(t)
+	loginResponse := httptest.NewRecorder()
+	s.login(loginResponse, httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"qwe123"}`)))
+	cookie := loginResponse.Result().Cookies()[0]
+
+	save := func(content string) int {
+		encoded, err := json.Marshal(map[string]any{"content": content, "public": false})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPut, "/api/pastes/big", bytes.NewReader(encoded))
+		request.SetPathValue("code", "big")
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		s.savePaste(response, request)
+		return response.Code
+	}
+
+	// Every byte escapes to two, so this was previously rejected as 400
+	// "request body too large" despite being well under the 2 MiB limit.
+	if code := save(strings.Repeat(`"`, maxContentBytes-1)); code != http.StatusOK {
+		t.Errorf("escaped paste under the limit: status = %d, want 200", code)
+	}
+	if code := save(strings.Repeat("x", maxContentBytes+1)); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized paste: status = %d, want 413", code)
 	}
 }
 
