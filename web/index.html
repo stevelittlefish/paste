@@ -47,6 +47,7 @@
                   placeholder="Write Markdown here…"></textarea>
         <div class="edit-actions">
           <label><input id="public" type="checkbox"> Public</label>
+          <button id="delete-button" class="quiet danger" type="button">Delete</button>
           <button type="submit">Save</button>
         </div>
       </form>
@@ -67,6 +68,18 @@
       <div class="dialog-actions">
         <button id="cancel-login" class="quiet" type="button">Cancel</button>
         <button type="submit">Log in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog">
+    <form id="delete-form">
+      <h2>Delete paste</h2>
+      <p id="delete-prompt"></p>
+      <p id="delete-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="cancel-delete" class="quiet" type="button">Cancel</button>
+        <button class="danger" type="submit">Delete</button>
       </div>
     </form>
   </dialog>

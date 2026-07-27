@@ -87,6 +87,7 @@
   --on-blue: #fdf6e8;
   --on-ink: #fdf6e8;
   --on-green: #ffffff;
+  --on-red: #fdf6e8;
 
   --rule: 3px;
   --drop: 4px;
@@ -181,6 +182,7 @@ button:active {
 }
 
 button.quiet { background: var(--card); color: var(--ink); }
+button.danger { background: var(--red); color: var(--on-red); }
 
 /* ---- layout ----------------------------------------------------------- */
 
@@ -371,8 +373,10 @@ main {
   gap: 1rem;
 }
 
-/* Chunky checkbox, drawn rather than native. */
+/* Chunky checkbox, drawn rather than native. The auto margin keeps Delete
+   beside Save on the right rather than stranded in the middle. */
 .edit-actions label {
+  margin-right: auto;
   display: inline-flex;
   align-items: center;
   gap: .55rem;
@@ -481,6 +485,8 @@ dialog label { font-weight: 700; font-size: .85rem; }
     --blue: #6f86ff;
     --yellow: #f0c33c;
     --red: #ff6b7d;
+    /* The dark-stock red is light enough that it needs dark text on it. */
+    --on-red: #14120f;
     /* Lifted off the light-scheme green so the tick still carries on black
        stock, but kept dark enough to hold a white tick. */
     --green: #2ea363;

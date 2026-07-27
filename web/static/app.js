@@ -16,6 +16,10 @@ const pagination = document.querySelector("#pagination");
 const loginButton = document.querySelector("#login-button");
 const logoutButton = document.querySelector("#logout-button");
 const loginDialog = document.querySelector("#login-dialog");
+const deleteDialog = document.querySelector("#delete-dialog");
+const deleteButton = document.querySelector("#delete-button");
+const deletePrompt = document.querySelector("#delete-prompt");
+const deleteError = document.querySelector("#delete-error");
 
 let authenticated = body.dataset.authenticated === "true";
 let currentCode = body.dataset.initialCode || "";
@@ -196,6 +200,43 @@ document.querySelector("#edit-form").addEventListener("submit", async (event) =>
   } catch (error) {
     message(error.message, true);
   }
+});
+
+// Captured when the dialog opens so that editing the code box behind it cannot
+// retarget a delete the user has already read and agreed to.
+let pendingDelete = "";
+
+deleteButton.addEventListener("click", () => {
+  const code = codeInput.value.trim();
+  if (!/^[a-z0-9-]+$/.test(code)) {
+    message("Enter a valid paste code in the top bar first.", true);
+    codeInput.focus();
+    return;
+  }
+  pendingDelete = code;
+  deleteError.textContent = "";
+  deletePrompt.textContent = `Delete ${code}? This cannot be undone.`;
+  deleteDialog.showModal();
+});
+
+document.querySelector("#cancel-delete").addEventListener("click", () => deleteDialog.close());
+
+document.querySelector("#delete-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  deleteError.textContent = "";
+  try {
+    await request(`/api/pastes/${encodeURIComponent(pendingDelete)}`, { method: "DELETE" });
+  } catch (error) {
+    deleteError.textContent = error.message;
+    return;
+  }
+  deleteDialog.close();
+  const deleted = pendingDelete;
+  currentCode = "";
+  history.pushState({ code: "" }, "", "/");
+  showTab("read");
+  await loadPaste();
+  message(`${deleted} deleted`);
 });
 
 readTab.addEventListener("click", () => {

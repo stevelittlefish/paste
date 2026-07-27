@@ -268,6 +268,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/pastes/latest", s.latestPaste)
 	mux.HandleFunc("GET /api/pastes/{code}", s.getPaste)
 	mux.HandleFunc("PUT /api/pastes/{code}", s.savePaste)
+	mux.HandleFunc("DELETE /api/pastes/{code}", s.deletePaste)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
 	// Browsers ask for /favicon.ico directly when no <link rel="icon"> applies.
 	mux.Handle("GET /favicon.ico", http.RedirectHandler("/static/favicon.ico", http.StatusMovedPermanently))
@@ -526,6 +527,38 @@ func (s *server) savePaste(w http.ResponseWriter, r *http.Request) {
 		Code: code, Content: body.Content, HTML: s.renderMarkdown(body.Content),
 		Public: body.Public, UpdatedAt: now,
 	})
+}
+
+func (s *server) deletePaste(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticated(r) {
+		writeError(w, http.StatusUnauthorized, "login required")
+		return
+	}
+	code := r.PathValue("code")
+	if !validCode(code) {
+		writeError(w, http.StatusBadRequest, "invalid paste code")
+		return
+	}
+	result, err := s.db.Exec(`DELETE FROM pastes WHERE code = ?`, code)
+	if err != nil {
+		log.Printf("delete paste: %v", err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	// Answering 404 for a code that was not there keeps the caller honest about
+	// what it actually removed; the UI relies on it to report a stale entry
+	// rather than claiming a successful delete.
+	affected, err := result.RowsAffected()
+	if err != nil {
+		log.Printf("delete paste %s: rows affected: %v", code, err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	if affected == 0 {
+		writeError(w, http.StatusNotFound, "paste not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": code})
 }
 
 func (s *server) renderMarkdown(source string) string {

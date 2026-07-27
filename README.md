@@ -145,6 +145,8 @@ still be in its WAL file.
 - Logged-in users can read and edit every paste.
 - New and existing pastes are saved from the **Edit** tab.
 - Pastes are private unless the **Public** checkbox is selected.
+- **Delete** in the **Edit** tab removes the paste in the code box, after a
+  confirmation. There is no undo and no recycle bin.
 - Logged-out users can read only public pastes.
 - A public paste can be shared at `/p/<paste-code>`.
 - The home page shows the most recently updated paste visible to the user.

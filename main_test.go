@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -486,6 +487,55 @@ func TestListPastesRejectsInvalidPage(t *testing.T) {
 	s.listPastes(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", response.Code)
+	}
+}
+
+func TestDeletePaste(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.db.Exec(
+		`INSERT INTO pastes(code, content, public, updated_at) VALUES (?, ?, 1, ?)`,
+		"doomed", "bye", time.Now().UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatal(err)
+	}
+	loginResponse := httptest.NewRecorder()
+	s.login(loginResponse, httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"password":"qwe123"}`)))
+	cookie := loginResponse.Result().Cookies()[0]
+
+	del := func(code string, withCookie bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodDelete, "/api/pastes/"+url.PathEscape(code), nil)
+		request.SetPathValue("code", code)
+		if withCookie {
+			request.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		s.deletePaste(response, request)
+		return response
+	}
+
+	if got := del("doomed", false); got.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous delete: status = %d, want 401", got.Code)
+	}
+	if got := del("doomed", true); got.Code != http.StatusOK {
+		t.Fatalf("delete: status = %d: %s", got.Code, got.Body.String())
+	}
+
+	var remaining int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pastes WHERE code = ?`, "doomed").Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Errorf("paste still present after delete")
+	}
+
+	// A repeat of the same request must not report success for a row that is
+	// no longer there.
+	if got := del("doomed", true); got.Code != http.StatusNotFound {
+		t.Errorf("second delete: status = %d, want 404", got.Code)
+	}
+	if got := del("Not A Code", true); got.Code != http.StatusBadRequest {
+		t.Errorf("invalid code: status = %d, want 400", got.Code)
 	}
 }
 
