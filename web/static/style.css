@@ -81,10 +81,12 @@
   --blue: #2b4bff;
   --yellow: #ffd84d;
   --red: #d61f3c;
+  --green: #1f8a4c;
 
   --on-orange: #fdf6e8;
   --on-blue: #fdf6e8;
   --on-ink: #fdf6e8;
+  --on-green: #ffffff;
 
   --rule: 3px;
   --drop: 4px;
@@ -351,15 +353,15 @@ main {
 }
 
 #public::after {
-  content: "✕";
+  content: "✓";
   font-size: .9rem;
   font-weight: 700;
   line-height: 1;
-  color: var(--on-orange);
+  color: var(--on-green);
   opacity: 0;
 }
 
-#public:checked { background: var(--orange); }
+#public:checked { background: var(--green); }
 #public:checked::after { opacity: 1; }
 
 /* ---- login dialog ----------------------------------------------------- */
@@ -435,10 +437,14 @@ dialog label { font-weight: 700; font-size: .85rem; }
     --blue: #6f86ff;
     --yellow: #f0c33c;
     --red: #ff6b7d;
+    /* Lifted off the light-scheme green so the tick still carries on black
+       stock, but kept dark enough to hold a white tick. */
+    --green: #2ea363;
 
     --on-orange: #14120f;
     --on-blue: #14120f;
     --on-ink: #14120f;
+    --on-green: #ffffff;
 
     --dot: rgb(247 239 221 / .05);
   }
