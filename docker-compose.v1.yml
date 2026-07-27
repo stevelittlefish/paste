@@ -1,0 +1,21 @@
+# Compatibility copy of docker-compose.yml for the old Python docker-compose v1.
+# v1 needs an explicit `version:` key and does not understand ${VAR:-default}
+# interpolation, so the user is hardcoded here — edit it if you need non-root.
+version: "2.4"
+
+services:
+  paste:
+    build:
+      context: .
+    user: "0:0"
+    restart: unless-stopped
+    ports:
+      - "3948:3948"
+    volumes:
+      - ./data:/data
+    command:
+      - -config
+      - /data/config.toml
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
