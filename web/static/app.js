@@ -21,7 +21,8 @@ const deleteButton = document.querySelector("#delete-button");
 const deletePrompt = document.querySelector("#delete-prompt");
 const deleteError = document.querySelector("#delete-error");
 const attachments = document.querySelector("#attachments");
-const attachmentList = document.querySelector("#attachment-list");
+const attachmentImages = document.querySelector("#attachment-images");
+const attachmentFiles = document.querySelector("#attachment-files");
 const editAttachmentList = document.querySelector("#edit-attachment-list");
 const pendingAttachmentList = document.querySelector("#pending-attachment-list");
 const existingAttachmentsHeading = document.querySelector("#existing-attachments-heading");
@@ -90,7 +91,8 @@ function formatSize(bytes) {
 }
 
 function displayAttachments(code, items) {
-  attachmentList.replaceChildren();
+  attachmentImages.replaceChildren();
+  attachmentFiles.replaceChildren();
   editAttachmentList.replaceChildren();
   attachments.hidden = items.length === 0;
   existingAttachmentsHeading.hidden = items.length === 0;
@@ -107,7 +109,7 @@ function displayAttachments(code, items) {
       image.alt = item.name;
       image.loading = "lazy";
       link.append(image);
-      attachmentList.append(link);
+      attachmentImages.append(link);
     } else {
       const link = document.createElement("a");
       link.className = "attachment-file";
@@ -119,7 +121,7 @@ function displayAttachments(code, items) {
       const label = document.createElement("span");
       label.textContent = `${item.name} · ${formatSize(item.size)}`;
       link.append(icon, label);
-      attachmentList.append(link);
+      attachmentFiles.append(link);
     }
 
     const row = document.createElement("div");

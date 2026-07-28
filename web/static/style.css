@@ -277,11 +277,22 @@ main {
 
 .attachments h2 { margin: 0 0 1rem; font-size: 1.2rem; }
 
-#attachment-list {
+#attachment-images {
   display: flex;
   flex-wrap: wrap;
   gap: 1rem;
   align-items: flex-start;
+}
+
+#attachment-files {
+  display: grid;
+  gap: .7rem;
+}
+
+#attachment-images:not(:empty) + #attachment-files:not(:empty) {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 2px solid var(--keyline);
 }
 
 .attachment-image {
@@ -299,9 +310,10 @@ main {
 }
 
 .attachment-file {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: .45rem;
+  width: fit-content;
   color: var(--blue);
   font-family: var(--mono);
   font-size: .82rem;
