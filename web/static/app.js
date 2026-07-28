@@ -112,7 +112,13 @@ function displayAttachments(code, items) {
       const link = document.createElement("a");
       link.className = "attachment-file";
       link.href = url;
-      link.textContent = `${item.name} · ${formatSize(item.size)}`;
+      const icon = document.createElement("span");
+      icon.className = "download-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = "↓";
+      const label = document.createElement("span");
+      label.textContent = `${item.name} · ${formatSize(item.size)}`;
+      link.append(icon, label);
       attachmentList.append(link);
     }
 

@@ -299,10 +299,25 @@ main {
 }
 
 .attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
   color: var(--blue);
   font-family: var(--mono);
   font-size: .82rem;
   font-weight: 700;
+}
+
+.download-icon {
+  display: inline-grid;
+  width: 1.45rem;
+  height: 1.45rem;
+  place-items: center;
+  flex: none;
+  border: 2px solid currentColor;
+  font-size: 1rem;
+  line-height: 1;
+  text-decoration: none;
 }
 
 /* ---- rendered markdown ------------------------------------------------ */
