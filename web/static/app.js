@@ -23,7 +23,8 @@ const deleteError = document.querySelector("#delete-error");
 const attachments = document.querySelector("#attachments");
 const attachmentList = document.querySelector("#attachment-list");
 const editAttachmentList = document.querySelector("#edit-attachment-list");
-const attachmentInput = document.querySelector("#attachment-input");
+const pendingAttachmentList = document.querySelector("#pending-attachment-list");
+const existingAttachmentsHeading = document.querySelector("#existing-attachments-heading");
 
 let authenticated = body.dataset.authenticated === "true";
 let currentCode = body.dataset.initialCode || "";
@@ -92,6 +93,7 @@ function displayAttachments(code, items) {
   attachmentList.replaceChildren();
   editAttachmentList.replaceChildren();
   attachments.hidden = items.length === 0;
+  existingAttachmentsHeading.hidden = items.length === 0;
   for (const item of items) {
     const url = attachmentURL(code, item.id);
     if (item.image) {
@@ -138,6 +140,33 @@ function displayAttachments(code, items) {
     editAttachmentList.append(row);
   }
 }
+
+function addAttachmentInput() {
+  const row = document.createElement("div");
+  row.className = "pending-attachment";
+  const input = document.createElement("input");
+  input.type = "file";
+  input.name = "attachments";
+  input.setAttribute("aria-label", "File to attach");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "quiet";
+  remove.textContent = "Remove row";
+  remove.addEventListener("click", () => {
+    row.remove();
+    if (pendingAttachmentList.children.length === 0) addAttachmentInput();
+  });
+  row.append(input, remove);
+  pendingAttachmentList.append(row);
+}
+
+function resetAttachmentInputs() {
+  pendingAttachmentList.replaceChildren();
+  addAttachmentInput();
+}
+
+document.querySelector("#add-attachment-input").addEventListener("click", addAttachmentInput);
+resetAttachmentInputs();
 
 async function loadPaste(code = "") {
   message("Loading…");
@@ -260,14 +289,18 @@ document.querySelector("#edit-form").addEventListener("submit", async (event) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: editor.value, public: publicInput.checked })
     });
-    if (attachmentInput.files.length > 0) {
+    const files = Array.from(
+      pendingAttachmentList.querySelectorAll('input[type="file"]'),
+      (input) => input.files[0]
+    ).filter(Boolean);
+    if (files.length > 0) {
       const form = new FormData();
-      for (const file of attachmentInput.files) form.append("files", file);
+      for (const file of files) form.append("files", file);
       await request(`/api/pastes/${encodeURIComponent(code)}/attachments`, {
         method: "POST",
         body: form
       });
-      attachmentInput.value = "";
+      resetAttachmentInputs();
       Object.assign(paste, await request(`/api/pastes/${encodeURIComponent(code)}`));
     }
     history.replaceState({ code }, "", `/p/${code}`);

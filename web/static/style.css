@@ -412,11 +412,29 @@ main {
   background: var(--paper);
 }
 
-.attachment-editor > label { font-weight: 700; }
+.attachment-editor h2,
+.attachment-editor h3 { margin: 0; }
 
-#attachment-input { box-shadow: none; width: 100%; }
+.attachment-editor h2 { font-size: 1.15rem; }
+.attachment-editor h3 { margin-top: .5rem; font-size: 1rem; }
+.attachment-editor > p { margin: 0; color: var(--muted); }
 
+#pending-attachment-list,
 #edit-attachment-list { display: grid; gap: .6rem; }
+
+.pending-attachment {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+}
+
+.pending-attachment input { box-shadow: none; width: 100%; min-width: 0; }
+
+.pending-attachment button,
+#add-attachment-input { padding: .3rem .65rem; }
+
+.pending-attachment button { flex: none; }
+#add-attachment-input { justify-self: start; }
 
 .edit-attachment {
   display: flex;

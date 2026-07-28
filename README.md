@@ -146,8 +146,9 @@ still be in its WAL file.
 - Pressing **Open** with an empty code returns to the home page.
 - Logged-in users can read and edit every paste.
 - New and existing pastes are saved from the **Edit** tab.
-- Logged-in users can select any number of files in the **Edit** tab. Each file
-  may be up to 50 MiB, with up to 200 MiB in one upload.
+- Logged-in users can add any number of single-file rows in the **Edit** tab,
+  then upload them together when saving. Each file may be up to 50 MiB, with
+  up to 200 MiB in one save.
 - JPEG, PNG, GIF, and WebP attachments appear as clickable thumbnails. Other
   attachments appear as download links.
 - Existing attachments can be removed individually in the **Edit** tab.

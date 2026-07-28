@@ -50,8 +50,11 @@
         <textarea id="editor" aria-label="Paste content" spellcheck="true"
                   placeholder="Write Markdown here…"></textarea>
         <section class="attachment-editor">
-          <label for="attachment-input">Add attachments</label>
-          <input id="attachment-input" type="file" multiple>
+          <h2>Add attachments</h2>
+          <p>Choose one file per row. Add as many rows as you need, then save the paste once.</p>
+          <div id="pending-attachment-list"></div>
+          <button id="add-attachment-input" class="quiet" type="button">+ Add another file</button>
+          <h3 id="existing-attachments-heading" hidden>Already attached</h3>
           <div id="edit-attachment-list"></div>
         </section>
         <div class="edit-actions">
