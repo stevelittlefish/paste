@@ -21,7 +21,7 @@ import (
 
 func testServer(t *testing.T) *server {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
+	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared&_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,42 @@ func testServer(t *testing.T) *server {
 		logins:        newLoginLimiter(),
 		markdown:      newMarkdown(),
 		attachmentDir: t.TempDir(),
+
+		maxAttachmentBytes: defaultMaxAttachmentBytes,
+		maxUploadBytes:     defaultMaxUploadBytes,
 	}
+}
+
+func loginCookie(t *testing.T, s *server) *http.Cookie {
+	t.Helper()
+	response := httptest.NewRecorder()
+	s.login(response, httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"password":"qwe123"}`)))
+	cookies := response.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("login: no cookie set: %s", response.Body.String())
+	}
+	return cookies[0]
+}
+
+// attachmentUpload builds a multipart body of name/content pairs.
+func attachmentUpload(t *testing.T, files ...string) (*bytes.Buffer, string) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for i := 0; i < len(files); i += 2 {
+		part, err := writer.CreateFormFile("files", files[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(files[i+1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &body, writer.FormDataContentType()
 }
 
 func TestValidCode(t *testing.T) {
@@ -691,5 +726,102 @@ func TestPrivateAttachmentRequiresLogin(t *testing.T) {
 	s.downloadAttachment(response, request)
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("anonymous private download: status = %d, want 404", response.Code)
+	}
+}
+
+func TestAttachmentMutationsRequireLogin(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.db.Exec(
+		`INSERT INTO pastes(code, content, public, updated_at) VALUES ('open', '', 1, ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatal(err)
+	}
+	// The paste itself is public, so only the missing session should stop these.
+	body, contentType := attachmentUpload(t, "notes.txt", "hello")
+	upload := httptest.NewRequest(http.MethodPost, "/api/pastes/open/attachments", body)
+	upload.Header.Set("Content-Type", contentType)
+	upload.SetPathValue("code", "open")
+	uploadResponse := httptest.NewRecorder()
+	s.uploadAttachments(uploadResponse, upload)
+	if uploadResponse.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous upload: status = %d, want 401", uploadResponse.Code)
+	}
+
+	id := "0123456789abcdef0123456789abcdef"
+	remove := httptest.NewRequest(http.MethodDelete, "/api/pastes/open/attachments/"+id, nil)
+	remove.SetPathValue("code", "open")
+	remove.SetPathValue("id", id)
+	removeResponse := httptest.NewRecorder()
+	s.deleteAttachment(removeResponse, remove)
+	if removeResponse.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous delete: status = %d, want 401", removeResponse.Code)
+	}
+}
+
+func TestAttachmentSizeLimits(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		attachmentLimit int64
+		uploadLimit     int64
+		want            string
+	}{
+		{"per file", 4, 1 << 20, "per-file limit"},
+		{"whole upload", 1 << 20, 8, "total limit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := testServer(t)
+			s.maxAttachmentBytes, s.maxUploadBytes = test.attachmentLimit, test.uploadLimit
+			if _, err := s.db.Exec(
+				`INSERT INTO pastes(code, content, public, updated_at) VALUES ('big', '', 1, ?)`,
+				time.Now().UTC().Format(time.RFC3339Nano),
+			); err != nil {
+				t.Fatal(err)
+			}
+			cookie := loginCookie(t, s)
+			body, contentType := attachmentUpload(t, "big.txt", strings.Repeat("x", 64))
+			request := httptest.NewRequest(http.MethodPost, "/api/pastes/big/attachments", body)
+			request.Header.Set("Content-Type", contentType)
+			request.SetPathValue("code", "big")
+			request.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			s.uploadAttachments(response, request)
+			if response.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status = %d, want 413: %s", response.Code, response.Body.String())
+			}
+			if !strings.Contains(response.Body.String(), test.want) {
+				t.Errorf("error %s, want it to mention %q", response.Body.String(), test.want)
+			}
+			// A rejected upload must not leave partial files behind.
+			entries, err := os.ReadDir(s.attachmentDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("%d files left in the attachment directory after a rejected upload", len(entries))
+			}
+		})
+	}
+}
+
+func TestUploadToDeletedPasteIsRejected(t *testing.T) {
+	s := testServer(t)
+	cookie := loginCookie(t, s)
+	body, contentType := attachmentUpload(t, "notes.txt", "hello")
+	request := httptest.NewRequest(http.MethodPost, "/api/pastes/gone/attachments", body)
+	request.Header.Set("Content-Type", contentType)
+	request.SetPathValue("code", "gone")
+	request.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	s.uploadAttachments(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: %s", response.Code, response.Body.String())
+	}
+	entries, err := os.ReadDir(s.attachmentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("%d files left in the attachment directory", len(entries))
 	}
 }

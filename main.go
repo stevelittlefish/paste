@@ -103,6 +103,9 @@ type server struct {
 	logins        *loginLimiter
 	attachmentDir string
 	attachmentMu  sync.Mutex
+	// Upload limits, overridden in tests to keep the fixtures small.
+	maxAttachmentBytes int64
+	maxUploadBytes     int64
 }
 
 const (
@@ -218,6 +221,9 @@ func main() {
 		logins:        newLoginLimiter(),
 		markdown:      newMarkdown(),
 		attachmentDir: filepath.Join(filepath.Dir(cfg.DBPath), "attachments"),
+
+		maxAttachmentBytes: defaultMaxAttachmentBytes,
+		maxUploadBytes:     defaultMaxUploadBytes,
 	}
 	if err := os.MkdirAll(app.attachmentDir, 0o700); err != nil {
 		log.Fatal(err)
@@ -575,6 +581,7 @@ func (s *server) deletePaste(w http.ResponseWriter, r *http.Request) {
 	defer s.attachmentMu.Unlock()
 	rows, err := s.db.Query(`SELECT stored_name FROM attachments WHERE paste_code = ?`, code)
 	if err != nil {
+		log.Printf("delete paste %s: list attachments: %v", code, err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
@@ -597,25 +604,25 @@ func (s *server) deletePaste(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
-	for _, name := range files {
-		if err := os.Remove(filepath.Join(s.attachmentDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("delete attachment file %s: %v", name, err)
-			writeError(w, http.StatusInternalServerError, "could not remove attachment files")
-			return
-		}
-	}
+	// The rows go first and the files only after the commit succeeds. A file
+	// left behind by a failed unlink is invisible dead weight, whereas a row
+	// left behind by a failed commit points the UI at a download that can no
+	// longer be served.
 	tx, err := s.db.Begin()
 	if err != nil {
+		log.Printf("delete paste %s: begin: %v", code, err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`DELETE FROM attachments WHERE paste_code = ?`, code); err != nil {
+		log.Printf("delete paste %s: delete attachments: %v", code, err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
 	result, err := tx.Exec(`DELETE FROM pastes WHERE code = ?`, code)
 	if err != nil {
+		log.Printf("delete paste %s: %v", code, err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
@@ -625,19 +632,29 @@ func (s *server) deletePaste(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
+	// Answering 404 for a code that was not there keeps the caller honest about
+	// what it actually removed; the UI relies on it to report a stale entry
+	// rather than claiming a successful delete.
 	if affected == 0 {
 		writeError(w, http.StatusNotFound, "paste not found")
 		return
 	}
 	if err := tx.Commit(); err != nil {
+		log.Printf("delete paste %s: commit: %v", code, err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
+	}
+	for _, name := range files {
+		if err := os.Remove(filepath.Join(s.attachmentDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("delete paste %s: orphaned attachment file %s: %v", code, name, err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": code})
 }
 
-const maxAttachmentBytes = 50 * 1024 * 1024
-const maxUploadBytes = 200 * 1024 * 1024
+// Defaults for the server's per-file and per-request upload limits.
+const defaultMaxAttachmentBytes = 50 * 1024 * 1024
+const defaultMaxUploadBytes = 200 * 1024 * 1024
 
 func (s *server) attachments(code string) ([]attachment, error) {
 	rows, err := s.db.Query(`
@@ -670,115 +687,193 @@ func (s *server) uploadAttachments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid paste code")
 		return
 	}
-	s.attachmentMu.Lock()
-	defer s.attachmentMu.Unlock()
-	var exists int
-	err := s.db.QueryRow(`SELECT 1 FROM pastes WHERE code = ?`, code).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
+	// Checked before reading the body so an upload against a missing code fails
+	// immediately instead of after streaming megabytes. The authoritative check
+	// happens again under the lock once the files are on disk.
+	if ok, err := s.pasteExists(code); err != nil {
+		log.Printf("upload attachments for %s: %v", code, err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	} else if !ok {
 		writeError(w, http.StatusNotFound, "paste not found")
 		return
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, s.maxUploadBytes)
 	reader, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "expected a multipart upload")
 		return
 	}
-	uploaded := make([]attachment, 0)
+	// Files are streamed to disk without the lock: the parts arrive at the
+	// client's pace, and holding a global mutex for that long would stall every
+	// other upload and paste deletion. Nothing is visible until the metadata is
+	// committed below, so a half-finished upload only leaves files to unlink.
+	stored := make([]storedAttachment, 0)
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			s.rollbackUploads(uploaded)
-			writeDecodeError(w, err)
+			rollbackUploads(s.attachmentDir, stored)
+			s.writeUploadError(w, err)
 			return
 		}
 		if part.FormName() != "files" || part.FileName() == "" {
 			part.Close()
 			continue
 		}
-		item, err := s.storeAttachment(code, part)
+		item, err := s.storeAttachment(part)
 		part.Close()
 		if err != nil {
-			s.rollbackUploads(uploaded)
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeError(w, http.StatusRequestEntityTooLarge, "an attachment is too large")
-			} else {
-				log.Printf("store attachment: %v", err)
-				writeError(w, http.StatusInternalServerError, "could not store attachment")
-			}
+			rollbackUploads(s.attachmentDir, stored)
+			s.writeUploadError(w, err)
 			return
 		}
-		uploaded = append(uploaded, item)
+		stored = append(stored, item)
 	}
-	if len(uploaded) == 0 {
+	if len(stored) == 0 {
 		writeError(w, http.StatusBadRequest, "no files supplied")
 		return
+	}
+
+	s.attachmentMu.Lock()
+	defer s.attachmentMu.Unlock()
+	// The paste may have been deleted while the body was streaming in, which
+	// would leave rows referencing a code that no longer exists.
+	if ok, err := s.pasteExists(code); err != nil || !ok {
+		rollbackUploads(s.attachmentDir, stored)
+		if err != nil {
+			log.Printf("upload attachments for %s: %v", code, err)
+			writeError(w, http.StatusInternalServerError, "database error")
+			return
+		}
+		writeError(w, http.StatusNotFound, "paste not found")
+		return
+	}
+	if err := s.recordAttachments(code, stored); err != nil {
+		rollbackUploads(s.attachmentDir, stored)
+		log.Printf("record attachments for %s: %v", code, err)
+		writeError(w, http.StatusInternalServerError, "could not store attachment")
+		return
+	}
+	uploaded := make([]attachment, 0, len(stored))
+	for _, item := range stored {
+		uploaded = append(uploaded, item.attachment)
 	}
 	writeJSON(w, http.StatusCreated, uploaded)
 }
 
-func (s *server) storeAttachment(code string, part *multipart.Part) (attachment, error) {
+func (s *server) pasteExists(code string) (bool, error) {
+	var exists int
+	err := s.db.QueryRow(`SELECT 1 FROM pastes WHERE code = ?`, code).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// recordAttachments makes an upload visible, all rows or none.
+func (s *server) recordAttachments(code string, items []storedAttachment) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range items {
+		if _, err := tx.Exec(`
+			INSERT INTO attachments
+				(id, paste_code, original_name, stored_name, content_type, size, is_image, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			item.ID, code, item.Name, item.ID, item.ContentType, item.Size, item.Image,
+			item.createdAt.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// errAttachmentTooLarge marks a single file over maxAttachmentBytes, as opposed
+// to the whole request exceeding maxUploadBytes, which surfaces as a
+// *http.MaxBytesError. The two limits get different messages because they need
+// different fixes from the user.
+var errAttachmentTooLarge = errors.New("attachment too large")
+
+func (s *server) writeUploadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errAttachmentTooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("an attachment is larger than the %d MiB per-file limit", s.maxAttachmentBytes/1024/1024))
+		return
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("the upload is larger than the %d MiB total limit", s.maxUploadBytes/1024/1024))
+		return
+	}
+	log.Printf("store attachment: %v", err)
+	writeError(w, http.StatusInternalServerError, "could not store attachment")
+}
+
+// storedAttachment is an upload that is on disk but not yet in the database.
+type storedAttachment struct {
+	attachment
+	createdAt time.Time
+}
+
+func (s *server) storeAttachment(part *multipart.Part) (storedAttachment, error) {
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
-		return attachment{}, err
+		return storedAttachment{}, err
 	}
 	id := fmt.Sprintf("%x", random)
 	path := filepath.Join(s.attachmentDir, id)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return attachment{}, err
+		return storedAttachment{}, err
 	}
 	keep := false
 	defer func() {
-		_ = file.Close()
 		if !keep {
+			_ = file.Close()
 			_ = os.Remove(path)
 		}
 	}()
 	head := make([]byte, 512)
 	n, readErr := io.ReadFull(part, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return attachment{}, readErr
+		return storedAttachment{}, readErr
 	}
 	head = head[:n]
 	contentType := http.DetectContentType(head)
 	if _, err := file.Write(head); err != nil {
-		return attachment{}, err
+		return storedAttachment{}, err
 	}
-	written, err := io.Copy(file, io.LimitReader(part, maxAttachmentBytes-int64(n)+1))
+	written, err := io.Copy(file, io.LimitReader(part, s.maxAttachmentBytes-int64(n)+1))
 	if err != nil {
-		return attachment{}, err
+		return storedAttachment{}, err
 	}
 	size := int64(n) + written
-	if size > maxAttachmentBytes {
-		return attachment{}, &http.MaxBytesError{Limit: maxAttachmentBytes}
+	if size > s.maxAttachmentBytes {
+		return storedAttachment{}, errAttachmentTooLarge
 	}
 	if err := file.Close(); err != nil {
-		return attachment{}, err
+		return storedAttachment{}, err
 	}
 	name := filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/"))
 	if name == "." || name == "" {
 		name = "attachment"
 	}
-	image := safeImageType(contentType)
-	_, err = s.db.Exec(`
-		INSERT INTO attachments
-			(id, paste_code, original_name, stored_name, content_type, size, is_image, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, code, name, id, contentType, size, image, time.Now().UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return attachment{}, err
-	}
 	keep = true
-	return attachment{ID: id, Name: name, ContentType: contentType, Size: size, Image: image}, nil
+	return storedAttachment{
+		attachment: attachment{
+			ID: id, Name: name, ContentType: contentType, Size: size, Image: safeImageType(contentType),
+		},
+		createdAt: time.Now().UTC(),
+	}, nil
 }
 
 func safeImageType(contentType string) bool {
@@ -790,10 +885,14 @@ func safeImageType(contentType string) bool {
 	}
 }
 
-func (s *server) rollbackUploads(items []attachment) {
+// rollbackUploads discards files from an upload that never became visible. The
+// metadata is only written once every part has landed, so there are no rows to
+// undo here.
+func rollbackUploads(dir string, items []storedAttachment) {
 	for _, item := range items {
-		_, _ = s.db.Exec(`DELETE FROM attachments WHERE id = ?`, item.ID)
-		_ = os.Remove(filepath.Join(s.attachmentDir, item.ID))
+		if err := os.Remove(filepath.Join(dir, item.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("roll back upload %s: %v", item.ID, err)
+		}
 	}
 }
 
@@ -850,13 +949,15 @@ func (s *server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := os.Remove(filepath.Join(s.attachmentDir, stored)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		writeError(w, http.StatusInternalServerError, "could not remove attachment file")
-		return
-	}
+	// Same ordering as deletePaste: drop the row first, so a failed unlink
+	// leaves an unreferenced file rather than a row with no file behind it.
 	if _, err := s.db.Exec(`DELETE FROM attachments WHERE id = ?`, item.ID); err != nil {
+		log.Printf("delete attachment %s: %v", item.ID, err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
+	}
+	if err := os.Remove(filepath.Join(s.attachmentDir, stored)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("delete attachment %s: orphaned file %s: %v", item.ID, stored, err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": item.ID})
 }
@@ -1009,14 +1110,17 @@ func stripComment(line string) string {
 	return line
 }
 
-// databaseDSN turns a filesystem path into a driver DSN. Both pragmas are
+// databaseDSN turns a filesystem path into a driver DSN. The pragmas are all
 // per-connection settings, so they have to travel in the DSN: database/sql
 // opens further connections on demand, and running them once against a single
 // pooled connection would leave the rest with a busy timeout of zero, failing
-// concurrent writes immediately with SQLITE_BUSY.
+// concurrent writes immediately with SQLITE_BUSY. SQLite also ignores foreign
+// keys unless they are switched on per connection, which would silently make
+// the ON DELETE CASCADE on attachments a no-op.
 func databaseDSN(path string) string {
 	escaped := (&url.URL{Path: path}).EscapedPath()
-	return "file:" + escaped + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	return "file:" + escaped +
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 }
 
 func initDB(db *sql.DB) error {
