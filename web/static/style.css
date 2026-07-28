@@ -437,12 +437,29 @@ main {
 #add-attachment-input { justify-self: start; }
 
 .edit-attachment {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 1rem;
   font-family: var(--mono);
   font-size: .8rem;
+}
+
+.edit-attachment-file {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.edit-attachment-preview {
+  display: block;
+  border: 2px solid var(--keyline);
+  line-height: 0;
+}
+
+.edit-attachment-preview img {
+  display: block;
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
 }
 
 .edit-attachment span { overflow-wrap: anywhere; }

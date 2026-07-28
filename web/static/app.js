@@ -118,6 +118,21 @@ function displayAttachments(code, items) {
 
     const row = document.createElement("div");
     row.className = "edit-attachment";
+    if (item.image) {
+      const previewLink = document.createElement("a");
+      previewLink.className = "edit-attachment-preview";
+      previewLink.href = url;
+      previewLink.target = "_blank";
+      previewLink.rel = "noopener";
+      const preview = document.createElement("img");
+      preview.src = url;
+      preview.alt = "";
+      preview.loading = "lazy";
+      previewLink.append(preview);
+      row.append(previewLink);
+    } else {
+      row.classList.add("edit-attachment-file");
+    }
     const name = document.createElement("span");
     name.textContent = `${item.name} · ${formatSize(item.size)}`;
     const remove = document.createElement("button");
