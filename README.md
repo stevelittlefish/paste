@@ -121,9 +121,11 @@ The counters are held in memory and reset when the server restarts.
 
 ## Data and backups
 
-The config, database, and SQLite sidecar files all live in the selected data
-directory (`./data` by default or `/srv/paste` with the example override).
-Database files are ignored by Git.
+The config, database, SQLite sidecar files, and the `attachments/` directory
+all live in the selected data directory (`./data` by default or `/srv/paste`
+with the example override). Attachment metadata is stored in SQLite; file
+contents are stored under `attachments/`. Database and uploaded files are
+ignored by Git.
 
 For a simple consistent backup, stop the server and copy the whole data
 directory:
@@ -144,9 +146,15 @@ still be in its WAL file.
 - Pressing **Open** with an empty code returns to the home page.
 - Logged-in users can read and edit every paste.
 - New and existing pastes are saved from the **Edit** tab.
+- Logged-in users can select any number of files in the **Edit** tab. Each file
+  may be up to 50 MiB, with up to 200 MiB in one upload.
+- JPEG, PNG, GIF, and WebP attachments appear as clickable thumbnails. Other
+  attachments appear as download links.
+- Existing attachments can be removed individually in the **Edit** tab.
 - Pastes are private unless the **Public** checkbox is selected.
 - **Delete** in the **Edit** tab removes the paste in the code box, after a
-  confirmation. There is no undo and no recycle bin.
+  confirmation, together with all attachment metadata and files. There is no
+  undo and no recycle bin.
 - Logged-out users can read only public pastes.
 - A public paste can be shared at `/p/<paste-code>`.
 - The home page shows the most recently updated paste visible to the user.

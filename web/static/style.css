@@ -267,6 +267,44 @@ main {
   box-shadow: var(--drop-lg) var(--drop-lg) 0 var(--keyline);
 }
 
+.attachments {
+  margin-top: 1.5rem;
+  padding: 1.2rem;
+  border: var(--rule) solid var(--keyline);
+  background: var(--card);
+  box-shadow: var(--drop) var(--drop) 0 var(--orange);
+}
+
+.attachments h2 { margin: 0 0 1rem; font-size: 1.2rem; }
+
+#attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.attachment-image {
+  display: block;
+  border: var(--rule) solid var(--keyline);
+  box-shadow: var(--drop) var(--drop) 0 var(--blue);
+  line-height: 0;
+}
+
+.attachment-image img {
+  display: block;
+  width: 160px;
+  height: 120px;
+  object-fit: cover;
+}
+
+.attachment-file {
+  color: var(--blue);
+  font-family: var(--mono);
+  font-size: .82rem;
+  font-weight: 700;
+}
+
 /* ---- rendered markdown ------------------------------------------------ */
 
 .markdown:empty { display: none; }
@@ -365,6 +403,32 @@ main {
   font-size: .9rem;
   line-height: 1.7;
 }
+
+.attachment-editor {
+  display: grid;
+  gap: .75rem;
+  padding: 1rem;
+  border: var(--rule) solid var(--keyline);
+  background: var(--paper);
+}
+
+.attachment-editor > label { font-weight: 700; }
+
+#attachment-input { box-shadow: none; width: 100%; }
+
+#edit-attachment-list { display: grid; gap: .6rem; }
+
+.edit-attachment {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font-family: var(--mono);
+  font-size: .8rem;
+}
+
+.edit-attachment span { overflow-wrap: anywhere; }
+.edit-attachment button { padding: .25rem .6rem; flex: none; }
 
 .edit-actions, .dialog-actions {
   display: flex;

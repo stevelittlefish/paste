@@ -35,6 +35,10 @@
 
     <section id="read-panel" role="tabpanel" aria-labelledby="read-tab">
       <article id="content" class="markdown"></article>
+      <section id="attachments" class="attachments" aria-label="Attachments" hidden>
+        <h2>Attachments</h2>
+        <div id="attachment-list"></div>
+      </section>
       <div id="empty" class="empty">
         <h1>Nothing pasted yet</h1>
         <p>Log in, enter a code above, and start writing.</p>
@@ -45,6 +49,11 @@
       <form id="edit-form">
         <textarea id="editor" aria-label="Paste content" spellcheck="true"
                   placeholder="Write Markdown here…"></textarea>
+        <section class="attachment-editor">
+          <label for="attachment-input">Add attachments</label>
+          <input id="attachment-input" type="file" multiple>
+          <div id="edit-attachment-list"></div>
+        </section>
         <div class="edit-actions">
           <label><input id="public" type="checkbox"> Public</label>
           <button id="delete-button" class="quiet danger" type="button">Delete</button>

@@ -5,6 +5,7 @@
 *.db
 *.db-shm
 *.db-wal
+/data/attachments/
 
 # Test and profiling output
 coverage.out

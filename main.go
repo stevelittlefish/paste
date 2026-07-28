@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -16,6 +17,8 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -68,11 +71,20 @@ type config struct {
 }
 
 type paste struct {
-	Code      string    `json:"code"`
-	Content   string    `json:"content"`
-	HTML      string    `json:"html"`
-	Public    bool      `json:"public"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Code        string       `json:"code"`
+	Content     string       `json:"content"`
+	HTML        string       `json:"html"`
+	Public      bool         `json:"public"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+	Attachments []attachment `json:"attachments"`
+}
+
+type attachment struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+	Image       bool   `json:"image"`
 }
 
 type pasteSummary struct {
@@ -84,11 +96,13 @@ type pasteSummary struct {
 const pastesPerPage = 20
 
 type server struct {
-	db       *sql.DB
-	config   config
-	index    *template.Template
-	markdown goldmark.Markdown
-	logins   *loginLimiter
+	db            *sql.DB
+	config        config
+	index         *template.Template
+	markdown      goldmark.Markdown
+	logins        *loginLimiter
+	attachmentDir string
+	attachmentMu  sync.Mutex
 }
 
 const (
@@ -198,11 +212,15 @@ func main() {
 		log.Fatal(err)
 	}
 	app := &server{
-		db:       db,
-		config:   cfg,
-		index:    index,
-		logins:   newLoginLimiter(),
-		markdown: newMarkdown(),
+		db:            db,
+		config:        cfg,
+		index:         index,
+		logins:        newLoginLimiter(),
+		markdown:      newMarkdown(),
+		attachmentDir: filepath.Join(filepath.Dir(cfg.DBPath), "attachments"),
+	}
+	if err := os.MkdirAll(app.attachmentDir, 0o700); err != nil {
+		log.Fatal(err)
 	}
 
 	httpServer := &http.Server{
@@ -269,6 +287,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/pastes/{code}", s.getPaste)
 	mux.HandleFunc("PUT /api/pastes/{code}", s.savePaste)
 	mux.HandleFunc("DELETE /api/pastes/{code}", s.deletePaste)
+	mux.HandleFunc("POST /api/pastes/{code}/attachments", s.uploadAttachments)
+	mux.HandleFunc("GET /api/pastes/{code}/attachments/{id}", s.downloadAttachment)
+	mux.HandleFunc("DELETE /api/pastes/{code}/attachments/{id}", s.deleteAttachment)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
 	// Browsers ask for /favicon.ico directly when no <link rel="icon"> applies.
 	mux.Handle("GET /favicon.ico", http.RedirectHandler("/static/favicon.ico", http.StatusMovedPermanently))
@@ -485,6 +506,12 @@ func (s *server) queryPaste(w http.ResponseWriter, query string, args ...any) {
 		log.Printf("paste %s: unparsable updated_at %q: %v", p.Code, updated, err)
 	}
 	p.HTML = s.renderMarkdown(p.Content)
+	p.Attachments, err = s.attachments(p.Code)
+	if err != nil {
+		log.Printf("list attachments for paste %s: %v", p.Code, err)
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -523,9 +550,14 @@ func (s *server) savePaste(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
+	items, err := s.attachments(code)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 	writeJSON(w, http.StatusOK, paste{
 		Code: code, Content: body.Content, HTML: s.renderMarkdown(body.Content),
-		Public: body.Public, UpdatedAt: now,
+		Public: body.Public, UpdatedAt: now, Attachments: items,
 	})
 }
 
@@ -539,15 +571,54 @@ func (s *server) deletePaste(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid paste code")
 		return
 	}
-	result, err := s.db.Exec(`DELETE FROM pastes WHERE code = ?`, code)
+	s.attachmentMu.Lock()
+	defer s.attachmentMu.Unlock()
+	rows, err := s.db.Query(`SELECT stored_name FROM attachments WHERE paste_code = ?`, code)
 	if err != nil {
-		log.Printf("delete paste: %v", err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
-	// Answering 404 for a code that was not there keeps the caller honest about
-	// what it actually removed; the UI relies on it to report a stale entry
-	// rather than claiming a successful delete.
+	var files []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			writeError(w, http.StatusInternalServerError, "database error")
+			return
+		}
+		files = append(files, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	if err := rows.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	for _, name := range files {
+		if err := os.Remove(filepath.Join(s.attachmentDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("delete attachment file %s: %v", name, err)
+			writeError(w, http.StatusInternalServerError, "could not remove attachment files")
+			return
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM attachments WHERE paste_code = ?`, code); err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	result, err := tx.Exec(`DELETE FROM pastes WHERE code = ?`, code)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 	affected, err := result.RowsAffected()
 	if err != nil {
 		log.Printf("delete paste %s: rows affected: %v", code, err)
@@ -558,7 +629,236 @@ func (s *server) deletePaste(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "paste not found")
 		return
 	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": code})
+}
+
+const maxAttachmentBytes = 50 * 1024 * 1024
+const maxUploadBytes = 200 * 1024 * 1024
+
+func (s *server) attachments(code string) ([]attachment, error) {
+	rows, err := s.db.Query(`
+		SELECT id, original_name, content_type, size, is_image
+		FROM attachments WHERE paste_code = ? ORDER BY created_at, id`, code)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]attachment, 0)
+	for rows.Next() {
+		var item attachment
+		var image int
+		if err := rows.Scan(&item.ID, &item.Name, &item.ContentType, &item.Size, &image); err != nil {
+			return nil, err
+		}
+		item.Image = image == 1
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *server) uploadAttachments(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticated(r) {
+		writeError(w, http.StatusUnauthorized, "login required")
+		return
+	}
+	code := r.PathValue("code")
+	if !validCode(code) {
+		writeError(w, http.StatusBadRequest, "invalid paste code")
+		return
+	}
+	s.attachmentMu.Lock()
+	defer s.attachmentMu.Unlock()
+	var exists int
+	err := s.db.QueryRow(`SELECT 1 FROM pastes WHERE code = ?`, code).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "paste not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	reader, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "expected a multipart upload")
+		return
+	}
+	uploaded := make([]attachment, 0)
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			s.rollbackUploads(uploaded)
+			writeDecodeError(w, err)
+			return
+		}
+		if part.FormName() != "files" || part.FileName() == "" {
+			part.Close()
+			continue
+		}
+		item, err := s.storeAttachment(code, part)
+		part.Close()
+		if err != nil {
+			s.rollbackUploads(uploaded)
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "an attachment is too large")
+			} else {
+				log.Printf("store attachment: %v", err)
+				writeError(w, http.StatusInternalServerError, "could not store attachment")
+			}
+			return
+		}
+		uploaded = append(uploaded, item)
+	}
+	if len(uploaded) == 0 {
+		writeError(w, http.StatusBadRequest, "no files supplied")
+		return
+	}
+	writeJSON(w, http.StatusCreated, uploaded)
+}
+
+func (s *server) storeAttachment(code string, part *multipart.Part) (attachment, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return attachment{}, err
+	}
+	id := fmt.Sprintf("%x", random)
+	path := filepath.Join(s.attachmentDir, id)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return attachment{}, err
+	}
+	keep := false
+	defer func() {
+		_ = file.Close()
+		if !keep {
+			_ = os.Remove(path)
+		}
+	}()
+	head := make([]byte, 512)
+	n, readErr := io.ReadFull(part, head)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return attachment{}, readErr
+	}
+	head = head[:n]
+	contentType := http.DetectContentType(head)
+	if _, err := file.Write(head); err != nil {
+		return attachment{}, err
+	}
+	written, err := io.Copy(file, io.LimitReader(part, maxAttachmentBytes-int64(n)+1))
+	if err != nil {
+		return attachment{}, err
+	}
+	size := int64(n) + written
+	if size > maxAttachmentBytes {
+		return attachment{}, &http.MaxBytesError{Limit: maxAttachmentBytes}
+	}
+	if err := file.Close(); err != nil {
+		return attachment{}, err
+	}
+	name := filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/"))
+	if name == "." || name == "" {
+		name = "attachment"
+	}
+	image := safeImageType(contentType)
+	_, err = s.db.Exec(`
+		INSERT INTO attachments
+			(id, paste_code, original_name, stored_name, content_type, size, is_image, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, code, name, id, contentType, size, image, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return attachment{}, err
+	}
+	keep = true
+	return attachment{ID: id, Name: name, ContentType: contentType, Size: size, Image: image}, nil
+}
+
+func safeImageType(contentType string) bool {
+	switch contentType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *server) rollbackUploads(items []attachment) {
+	for _, item := range items {
+		_, _ = s.db.Exec(`DELETE FROM attachments WHERE id = ?`, item.ID)
+		_ = os.Remove(filepath.Join(s.attachmentDir, item.ID))
+	}
+}
+
+func (s *server) attachmentRecord(w http.ResponseWriter, r *http.Request) (attachment, string, bool) {
+	code, id := r.PathValue("code"), r.PathValue("id")
+	if !validCode(code) || len(id) != 32 {
+		writeError(w, http.StatusBadRequest, "invalid attachment")
+		return attachment{}, "", false
+	}
+	query := `SELECT a.original_name, a.stored_name, a.content_type, a.size, a.is_image
+		FROM attachments a JOIN pastes p ON p.code = a.paste_code
+		WHERE a.id = ? AND a.paste_code = ?`
+	if !s.authenticated(r) {
+		query += ` AND p.public = 1`
+	}
+	var item attachment
+	var stored string
+	var image int
+	err := s.db.QueryRow(query, id, code).Scan(&item.Name, &stored, &item.ContentType, &item.Size, &image)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return attachment{}, "", false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return attachment{}, "", false
+	}
+	item.ID, item.Image = id, image == 1
+	return item, stored, true
+}
+
+func (s *server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
+	item, stored, ok := s.attachmentRecord(w, r)
+	if !ok {
+		return
+	}
+	disposition := "attachment"
+	if item.Image {
+		disposition = "inline"
+	}
+	w.Header().Set("Content-Type", item.ContentType)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": item.Name}))
+	http.ServeFile(w, r, filepath.Join(s.attachmentDir, stored))
+}
+
+func (s *server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticated(r) {
+		writeError(w, http.StatusUnauthorized, "login required")
+		return
+	}
+	s.attachmentMu.Lock()
+	defer s.attachmentMu.Unlock()
+	item, stored, ok := s.attachmentRecord(w, r)
+	if !ok {
+		return
+	}
+	if err := os.Remove(filepath.Join(s.attachmentDir, stored)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusInternalServerError, "could not remove attachment file")
+		return
+	}
+	if _, err := s.db.Exec(`DELETE FROM attachments WHERE id = ?`, item.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": item.ID})
 }
 
 func (s *server) renderMarkdown(source string) string {
@@ -728,6 +1028,18 @@ func initDB(db *sql.DB) error {
 			updated_at TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS pastes_updated_at ON pastes(updated_at DESC);
+		CREATE TABLE IF NOT EXISTS attachments (
+			id TEXT PRIMARY KEY,
+			paste_code TEXT NOT NULL,
+			original_name TEXT NOT NULL,
+			stored_name TEXT NOT NULL UNIQUE,
+			content_type TEXT NOT NULL,
+			size INTEGER NOT NULL CHECK (size >= 0),
+			is_image INTEGER NOT NULL CHECK (is_image IN (0, 1)),
+			created_at TEXT NOT NULL,
+			FOREIGN KEY (paste_code) REFERENCES pastes(code) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS attachments_paste_code ON attachments(paste_code);
 	`)
 	return err
 }

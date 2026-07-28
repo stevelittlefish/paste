@@ -20,6 +20,10 @@ const deleteDialog = document.querySelector("#delete-dialog");
 const deleteButton = document.querySelector("#delete-button");
 const deletePrompt = document.querySelector("#delete-prompt");
 const deleteError = document.querySelector("#delete-error");
+const attachments = document.querySelector("#attachments");
+const attachmentList = document.querySelector("#attachment-list");
+const editAttachmentList = document.querySelector("#edit-attachment-list");
+const attachmentInput = document.querySelector("#attachment-input");
 
 let authenticated = body.dataset.authenticated === "true";
 let currentCode = body.dataset.initialCode || "";
@@ -68,9 +72,71 @@ function displayPaste(paste) {
   content.innerHTML = paste.html;
   editor.value = paste.content;
   publicInput.checked = paste.public;
+  displayAttachments(paste.code, paste.attachments || []);
   empty.hidden = true;
   message(`${paste.code}${paste.public ? " · public" : " · private"}`);
   document.title = `${paste.code} · paste`;
+}
+
+function attachmentURL(code, id) {
+  return `/api/pastes/${encodeURIComponent(code)}/attachments/${encodeURIComponent(id)}`;
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function displayAttachments(code, items) {
+  attachmentList.replaceChildren();
+  editAttachmentList.replaceChildren();
+  attachments.hidden = items.length === 0;
+  for (const item of items) {
+    const url = attachmentURL(code, item.id);
+    if (item.image) {
+      const link = document.createElement("a");
+      link.className = "attachment-image";
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      const image = document.createElement("img");
+      image.src = url;
+      image.alt = item.name;
+      image.loading = "lazy";
+      link.append(image);
+      attachmentList.append(link);
+    } else {
+      const link = document.createElement("a");
+      link.className = "attachment-file";
+      link.href = url;
+      link.textContent = `${item.name} · ${formatSize(item.size)}`;
+      attachmentList.append(link);
+    }
+
+    const row = document.createElement("div");
+    row.className = "edit-attachment";
+    const name = document.createElement("span");
+    name.textContent = `${item.name} · ${formatSize(item.size)}`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet danger";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        await request(url, { method: "DELETE" });
+        await loadPaste(code);
+        showTab("edit");
+        message(`${item.name} removed`);
+      } catch (error) {
+        remove.disabled = false;
+        message(error.message, true);
+      }
+    });
+    row.append(name, remove);
+    editAttachmentList.append(row);
+  }
 }
 
 async function loadPaste(code = "") {
@@ -85,6 +151,7 @@ async function loadPaste(code = "") {
     codeInput.value = code;
     editor.value = "";
     publicInput.checked = false;
+    displayAttachments(code, []);
     message(error.message, error.message !== "paste not found");
     if (code && authenticated && error.message === "paste not found") {
       message(`${code} does not exist yet — use Edit to create it.`);
@@ -193,6 +260,16 @@ document.querySelector("#edit-form").addEventListener("submit", async (event) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: editor.value, public: publicInput.checked })
     });
+    if (attachmentInput.files.length > 0) {
+      const form = new FormData();
+      for (const file of attachmentInput.files) form.append("files", file);
+      await request(`/api/pastes/${encodeURIComponent(code)}/attachments`, {
+        method: "POST",
+        body: form
+      });
+      attachmentInput.value = "";
+      Object.assign(paste, await request(`/api/pastes/${encodeURIComponent(code)}`));
+    }
     history.replaceState({ code }, "", `/p/${code}`);
     displayPaste(paste);
     showTab("read");

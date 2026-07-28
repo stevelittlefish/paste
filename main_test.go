@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,10 +30,11 @@ func testServer(t *testing.T) *server {
 		t.Fatal(err)
 	}
 	return &server{
-		db:       db,
-		config:   config{Password: "qwe123"},
-		logins:   newLoginLimiter(),
-		markdown: newMarkdown(),
+		db:            db,
+		config:        config{Password: "qwe123"},
+		logins:        newLoginLimiter(),
+		markdown:      newMarkdown(),
+		attachmentDir: t.TempDir(),
 	}
 }
 
@@ -564,5 +567,129 @@ func TestLoginAndSave(t *testing.T) {
 	}
 	if saved.Code != "hello" || !saved.Public || saved.Content != "hello" {
 		t.Fatalf("unexpected paste: %+v", saved)
+	}
+}
+
+func TestAttachmentsUploadDownloadRemoveAndPasteCleanup(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.db.Exec(
+		`INSERT INTO pastes(code, content, public, updated_at) VALUES (?, ?, 1, ?)`,
+		"files", "with files", time.Now().UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatal(err)
+	}
+	loginResponse := httptest.NewRecorder()
+	s.login(loginResponse, httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"password":"qwe123"}`)))
+	cookie := loginResponse.Result().Cookies()[0]
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	imagePart, err := writer.CreateFormFile("files", "picture.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PNG signature is enough for content sniffing; the test does not need a
+	// complete decodable image to exercise storage and classification.
+	_, _ = imagePart.Write([]byte("\x89PNG\r\n\x1a\n"))
+	filePart, err := writer.CreateFormFile("files", "../notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = filePart.Write([]byte("hello"))
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	uploadRequest := httptest.NewRequest(http.MethodPost, "/api/pastes/files/attachments", &body)
+	uploadRequest.Header.Set("Content-Type", writer.FormDataContentType())
+	uploadRequest.SetPathValue("code", "files")
+	uploadRequest.AddCookie(cookie)
+	uploadResponse := httptest.NewRecorder()
+	s.uploadAttachments(uploadResponse, uploadRequest)
+	if uploadResponse.Code != http.StatusCreated {
+		t.Fatalf("upload: status = %d: %s", uploadResponse.Code, uploadResponse.Body.String())
+	}
+	var uploaded []attachment
+	if err := json.NewDecoder(uploadResponse.Body).Decode(&uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if len(uploaded) != 2 || !uploaded[0].Image || uploaded[1].Image {
+		t.Fatalf("unexpected attachments: %+v", uploaded)
+	}
+	if uploaded[1].Name != "notes.txt" {
+		t.Errorf("filename = %q, want notes.txt", uploaded[1].Name)
+	}
+
+	downloadRequest := httptest.NewRequest(http.MethodGet, "/api/pastes/files/attachments/"+uploaded[1].ID, nil)
+	downloadRequest.SetPathValue("code", "files")
+	downloadRequest.SetPathValue("id", uploaded[1].ID)
+	downloadResponse := httptest.NewRecorder()
+	s.downloadAttachment(downloadResponse, downloadRequest)
+	if downloadResponse.Code != http.StatusOK || downloadResponse.Body.String() != "hello" {
+		t.Fatalf("download: status = %d body = %q", downloadResponse.Code, downloadResponse.Body.String())
+	}
+	if got := downloadResponse.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") {
+		t.Errorf("Content-Disposition = %q, want attachment", got)
+	}
+
+	removeRequest := httptest.NewRequest(http.MethodDelete, downloadRequest.URL.String(), nil)
+	removeRequest.SetPathValue("code", "files")
+	removeRequest.SetPathValue("id", uploaded[1].ID)
+	removeRequest.AddCookie(cookie)
+	removeResponse := httptest.NewRecorder()
+	s.deleteAttachment(removeResponse, removeRequest)
+	if removeResponse.Code != http.StatusOK {
+		t.Fatalf("remove attachment: status = %d: %s", removeResponse.Code, removeResponse.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(s.attachmentDir, uploaded[1].ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("removed attachment remains on disk: %v", err)
+	}
+
+	deleteRequest := httptest.NewRequest(http.MethodDelete, "/api/pastes/files", nil)
+	deleteRequest.SetPathValue("code", "files")
+	deleteRequest.AddCookie(cookie)
+	deleteResponse := httptest.NewRecorder()
+	s.deletePaste(deleteResponse, deleteRequest)
+	if deleteResponse.Code != http.StatusOK {
+		t.Fatalf("delete paste: status = %d: %s", deleteResponse.Code, deleteResponse.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(s.attachmentDir, uploaded[0].ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("paste attachment remains on disk: %v", err)
+	}
+	var metadata int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE paste_code = 'files'`).Scan(&metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata != 0 {
+		t.Errorf("%d attachment rows remain after paste deletion", metadata)
+	}
+}
+
+func TestPrivateAttachmentRequiresLogin(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.db.Exec(
+		`INSERT INTO pastes(code, content, public, updated_at) VALUES ('secret-file', '', 0, ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.attachmentDir, "0123456789abcdef0123456789abcdef"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO attachments
+			(id, paste_code, original_name, stored_name, content_type, size, is_image, created_at)
+		VALUES (?, 'secret-file', 'secret.txt', ?, 'text/plain', 6, 0, ?)`,
+		"0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef",
+		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/pastes/secret-file/attachments/0123456789abcdef0123456789abcdef", nil)
+	request.SetPathValue("code", "secret-file")
+	request.SetPathValue("id", "0123456789abcdef0123456789abcdef")
+	response := httptest.NewRecorder()
+	s.downloadAttachment(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("anonymous private download: status = %d, want 404", response.Code)
 	}
 }
