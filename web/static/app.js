@@ -151,8 +151,11 @@ function displayAttachments(code, items) {
       remove.disabled = true;
       try {
         await request(url, { method: "DELETE" });
-        await loadPaste(code);
-        showTab("edit");
+        // Only the attachment lists are redrawn. Reloading the whole paste
+        // would overwrite the editor with the last saved content and throw
+        // away whatever the user has typed but not saved yet.
+        const paste = await request(`/api/pastes/${encodeURIComponent(code)}`);
+        displayAttachments(code, paste.attachments || []);
         message(`${item.name} removed`);
       } catch (error) {
         remove.disabled = false;
