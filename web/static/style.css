@@ -302,10 +302,15 @@ main {
   line-height: 0;
 }
 
+/* Fixed height with the width left to follow the aspect ratio, so a portrait
+   photo stays portrait rather than having its head and feet cropped off. The
+   max-width only bites on extreme panoramas, which crop sideways instead of
+   dragging the whole row wider. */
 .attachment-image img {
   display: block;
-  width: 160px;
-  height: 120px;
+  height: 160px;
+  width: auto;
+  max-width: 320px;
   object-fit: cover;
 }
 
