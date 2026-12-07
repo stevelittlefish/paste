@@ -11,3 +11,4 @@ paste
 *.db-wal
 coverage.out
 *.prof
+deploy.sh

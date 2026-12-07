@@ -79,6 +79,27 @@ the service. The override mounts the whole directory rather than only
 `paste.db` because SQLite also creates `paste.db-wal` and `paste.db-shm`
 beside it.
 
+## Production (paste.fig14.com)
+
+paste.fig14.com runs on the Little Fish server lfs3. The server side (the
+`paste` service, Caddy in front for HTTPS, the data folder) is in the
+`lfs_hosting` repo; its README explains the whole setup.
+
+To deploy, commit your changes, then:
+
+```sh
+./deploy.sh
+```
+
+It builds the image, tags it with the git commit, pushes it to AWS ECR
+(`700629874624.dkr.ecr.eu-west-2.amazonaws.com/paste`), sets `PASTE_TAG` in
+`/srv/hosting/.env` on lfs3 and restarts the container. It needs Docker, the
+AWS CLI signed in as `steve-cli`, and the `lfs3` SSH alias.
+
+On the server, the config and data are in `/srv/hosting/data/paste/` (owned by
+uid 10001, the image's `paste` user). The real password is in
+`config.toml` there, never in git.
+
 ## Configuration
 
 The committed configuration is `data/config.toml`:
